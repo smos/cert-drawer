@@ -254,9 +254,12 @@
         </div>
     </div>
 
-    <div id="password-modal" style="display:none; position:fixed; top:50%; left:50%; transform:translate(-50%, -50%); background:white; padding:30px; box-shadow:0 0 20px rgba(0,0,0,0.5); z-index:1200; border-radius:8px; width:400px;">
-        <h3 id="password-modal-title">Enter Password</h3>
-        <input type="password" id="password-modal-input" style="width:100%; padding:10px; border:1px solid #ddd; border-radius:4px; margin-bottom:15px;" autocomplete="new-password">
+    <div id="toast-container" style="position: fixed; top: 20px; right: 20px; z-index: 9999; display: flex; flex-direction: column; gap: 10px; max-width: 420px; pointer-events: none;"></div>
+
+    <div id="password-modal" style="display:none; position:fixed; top:50%; left:50%; transform:translate(-50%, -50%); background:white; padding:30px; box-shadow:0 0 20px rgba(0,0,0,0.5); z-index:1200; border-radius:8px; width:400px; box-sizing:border-box;">
+        <h3 id="password-modal-title" style="margin-top:0;">Enter Password</h3>
+        <div id="password-modal-error" style="display:none; background:#f8d7da; color:#721c24; border:1px solid #f5c6cb; border-left:4px solid #dc3545; padding:8px 12px; border-radius:4px; margin-bottom:12px; font-size:0.85rem; word-break:break-word;"></div>
+        <input type="password" id="password-modal-input" style="width:100%; padding:10px; border:1px solid #ddd; border-radius:4px; margin-bottom:15px; box-sizing:border-box;" autocomplete="new-password">
         <div style="text-align:right;">
             <button class="btn" id="password-modal-cancel">Cancel</button>
             <button class="btn btn-primary" id="password-modal-submit">Submit</button>
@@ -1330,13 +1333,108 @@
             });
         }
 
-        function passwordPrompt(title) {
+        function showNotification(message, type = 'error', duration = 6000) {
+            let container = document.getElementById('toast-container');
+            if (!container) {
+                container = document.createElement('div');
+                container.id = 'toast-container';
+                container.style.cssText = 'position: fixed; top: 20px; right: 20px; z-index: 9999; display: flex; flex-direction: column; gap: 10px; max-width: 420px; pointer-events: none;';
+                document.body.appendChild(container);
+            }
+
+            const toast = document.createElement('div');
+            const isError = type === 'error';
+            const isSuccess = type === 'success';
+
+            const bg = isError ? '#f8d7da' : (isSuccess ? '#d4edda' : '#fff3cd');
+            const color = isError ? '#721c24' : (isSuccess ? '#155724' : '#856404');
+            const border = isError ? '#f5c6cb' : (isSuccess ? '#c3e6cb' : '#ffeeba');
+            const borderAccent = isError ? '#dc3545' : (isSuccess ? '#28a745' : '#ffc107');
+
+            toast.style.cssText = `
+                pointer-events: auto;
+                background: ${bg};
+                color: ${color};
+                border: 1px solid ${border};
+                border-left: 5px solid ${borderAccent};
+                padding: 12px 16px;
+                border-radius: 6px;
+                box-shadow: 0 4px 12px rgba(0,0,0,0.15);
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 12px;
+                font-size: 0.9rem;
+                font-family: inherit;
+                transition: opacity 0.3s ease, transform 0.3s ease;
+                opacity: 0;
+                transform: translateY(-10px);
+            `;
+
+            const contentDiv = document.createElement('div');
+            contentDiv.style.cssText = 'display: flex; align-items: center; gap: 8px; flex: 1;';
+
+            const iconSpan = document.createElement('span');
+            iconSpan.innerHTML = isError ? '&#9888;' : (isSuccess ? '&#10003;' : '&#8505;');
+            iconSpan.style.cssText = 'font-weight: bold; font-size: 1.1rem; flex-shrink: 0;';
+
+            const textSpan = document.createElement('span');
+            textSpan.innerText = message;
+            textSpan.style.wordBreak = 'break-word';
+
+            contentDiv.appendChild(iconSpan);
+            contentDiv.appendChild(textSpan);
+            toast.appendChild(contentDiv);
+
+            const closeBtn = document.createElement('button');
+            closeBtn.innerHTML = '&times;';
+            closeBtn.setAttribute('aria-label', 'Close');
+            closeBtn.style.cssText = 'background: none; border: none; font-size: 1.25rem; line-height: 1; cursor: pointer; color: inherit; padding: 0 0 0 8px; opacity: 0.7; flex-shrink: 0;';
+            closeBtn.onmouseover = () => { closeBtn.style.opacity = '1'; };
+            closeBtn.onmouseout = () => { closeBtn.style.opacity = '0.7'; };
+            closeBtn.onclick = () => {
+                toast.style.opacity = '0';
+                toast.style.transform = 'translateY(-10px)';
+                setTimeout(() => toast.remove(), 300);
+            };
+            toast.appendChild(closeBtn);
+
+            container.appendChild(toast);
+
+            requestAnimationFrame(() => {
+                toast.style.opacity = '1';
+                toast.style.transform = 'translateY(0)';
+            });
+
+            if (duration > 0) {
+                setTimeout(() => {
+                    if (toast.parentElement) {
+                        toast.style.opacity = '0';
+                        toast.style.transform = 'translateY(-10px)';
+                        setTimeout(() => toast.remove(), 300);
+                    }
+                }, duration);
+            }
+        }
+
+        function passwordPrompt(title, error = null) {
             return new Promise((resolve) => {
                 const modal = document.getElementById('password-modal');
                 const input = document.getElementById('password-modal-input');
                 const submit = document.getElementById('password-modal-submit');
                 const cancel = document.getElementById('password-modal-cancel');
                 const titleEl = document.getElementById('password-modal-title');
+                const errorEl = document.getElementById('password-modal-error');
+
+                if (errorEl) {
+                    if (error) {
+                        errorEl.innerText = error;
+                        errorEl.style.display = 'block';
+                    } else {
+                        errorEl.style.display = 'none';
+                        errorEl.innerText = '';
+                    }
+                }
 
                 titleEl.innerText = title;
                 input.value = '';
@@ -1346,6 +1444,10 @@
 
                 const cleanup = () => {
                     modal.style.display = 'none';
+                    if (errorEl) {
+                        errorEl.style.display = 'none';
+                        errorEl.innerText = '';
+                    }
                     if (!drawer.classList.contains('open')) {
                         overlay.classList.remove('active');
                     }
@@ -1373,20 +1475,42 @@
         }
 
         async function promptPfx(certId) {
-            const pwd = await passwordPrompt("Enter PFX Password for generation:");
-            if (pwd) {
-                downloadViaPost(`/certificates/${certId}/pfx`, { password: pwd });
-                setTimeout(() => {
-                    const domainId = document.querySelector('#drawer h2').getAttribute('data-id');
-                    openDrawer(domainId);
-                }, 2000);
+            let error = null;
+            while (true) {
+                const pwd = await passwordPrompt("Enter PFX Password for generation:", error);
+                if (pwd === null) break;
+                if (!pwd) {
+                    error = "Password is required.";
+                    continue;
+                }
+                const result = await downloadViaPost(`/certificates/${certId}/pfx`, { password: pwd }, true);
+                if (result.success) {
+                    setTimeout(() => {
+                        const domainId = document.querySelector('#drawer h2').getAttribute('data-id');
+                        openDrawer(domainId);
+                    }, 1000);
+                    break;
+                } else {
+                    error = result.error || 'Failed to generate PFX.';
+                }
             }
         }
 
         async function downloadPfx(certId) {
-            const pwd = await passwordPrompt("Enter PFX Password to verify and download:");
-            if (pwd) {
-                downloadViaPost(`/certificates/${certId}/pfx`, { password: pwd });
+            let error = null;
+            while (true) {
+                const pwd = await passwordPrompt("Enter PFX Password to verify and download:", error);
+                if (pwd === null) break;
+                if (!pwd) {
+                    error = "Password is required.";
+                    continue;
+                }
+                const result = await downloadViaPost(`/certificates/${certId}/pfx`, { password: pwd }, true);
+                if (result.success) {
+                    break;
+                } else {
+                    error = result.error || 'Invalid PFX password.';
+                }
             }
         }
 
@@ -1394,41 +1518,119 @@
             if (!confirm("Are you sure you want to generate a legacy PFX? This uses old encryption algorithms (3DES/SHA1) and should only be used for old applications.")) {
                 return;
             }
-            const pwd = await passwordPrompt("Enter PFX Password to verify and download legacy PFX:");
-            if (pwd) {
-                downloadViaPost(`/certificates/${certId}/legacy-pfx`, { password: pwd });
+            let error = null;
+            while (true) {
+                const pwd = await passwordPrompt("Enter PFX Password to verify and download legacy PFX:", error);
+                if (pwd === null) break;
+                if (!pwd) {
+                    error = "Password is required.";
+                    continue;
+                }
+                const result = await downloadViaPost(`/certificates/${certId}/legacy-pfx`, { password: pwd }, true);
+                if (result.success) {
+                    break;
+                } else {
+                    error = result.error || 'Invalid PFX password.';
+                }
             }
         }
 
         async function downloadKey(certId) {
-            const pwd = await passwordPrompt("Enter PFX Password to verify and download private key:");
-            if (pwd) {
-                downloadViaPost(`/certificates/${certId}/download/key`, { password: pwd });
+            let error = null;
+            while (true) {
+                const pwd = await passwordPrompt("Enter PFX Password to verify and download private key:", error);
+                if (pwd === null) break;
+                if (!pwd) {
+                    error = "Password is required.";
+                    continue;
+                }
+                const result = await downloadViaPost(`/certificates/${certId}/download/key`, { password: pwd }, true);
+                if (result.success) {
+                    break;
+                } else {
+                    error = result.error || 'Invalid PFX password.';
+                }
             }
         }
 
-        function downloadViaPost(url, data) {
-            const form = document.createElement('form');
-            form.method = 'POST';
-            form.action = url;
+        async function downloadViaPost(url, data, suppressToast = false) {
+            try {
+                const formData = new FormData();
+                formData.append('_token', '{{ csrf_token() }}');
+                for (const key in data) {
+                    formData.append(key, data[key]);
+                }
 
-            const csrfInput = document.createElement('input');
-            csrfInput.type = 'hidden';
-            csrfInput.name = '_token';
-            csrfInput.value = '{{ csrf_token() }}';
-            form.appendChild(csrfInput);
+                const response = await fetch(url, {
+                    method: 'POST',
+                    headers: {
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'X-CSRF-TOKEN': '{{ csrf_token() }}'
+                    },
+                    body: formData
+                });
 
-            for (const key in data) {
-                const input = document.createElement('input');
-                input.type = 'hidden';
-                input.name = key;
-                input.value = data[key];
-                form.appendChild(input);
+                const contentType = response.headers.get('content-type') || '';
+
+                if (!response.ok || contentType.includes('application/json')) {
+                    let errorMsg = 'Download failed.';
+                    if (contentType.includes('application/json')) {
+                        try {
+                            const jsonData = await response.json();
+                            errorMsg = jsonData.error || jsonData.message || errorMsg;
+                        } catch (e) {
+                            errorMsg = (await response.text()) || errorMsg;
+                        }
+                    } else {
+                        const text = await response.text();
+                        if (text) errorMsg = text;
+                    }
+                    if (!suppressToast) {
+                        showNotification(errorMsg, 'error');
+                    }
+                    return { success: false, error: errorMsg };
+                }
+
+                const blob = await response.blob();
+                let filename = 'download';
+                const disposition = response.headers.get('content-disposition');
+                if (disposition) {
+                    const filenameRegex = /filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/;
+                    const matches = filenameRegex.exec(disposition);
+                    if (matches != null && matches[1]) {
+                        filename = matches[1].replace(/['"]/g, '').trim();
+                    }
+                }
+                if (!filename || filename === 'download') {
+                    if (url.includes('/legacy-pfx')) {
+                        filename = 'certificate-legacy.pfx';
+                    } else if (url.includes('/pfx')) {
+                        filename = 'certificate.pfx';
+                    } else if (url.includes('/key')) {
+                        filename = 'certificate.key';
+                    }
+                }
+
+                const blobUrl = window.URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.style.display = 'none';
+                a.href = blobUrl;
+                a.download = filename;
+                document.body.appendChild(a);
+                a.click();
+                setTimeout(() => {
+                    window.URL.revokeObjectURL(blobUrl);
+                    document.body.removeChild(a);
+                }, 1000);
+
+                return { success: true };
+            } catch (err) {
+                const errorMsg = err.message || 'An unexpected error occurred during download.';
+                if (!suppressToast) {
+                    showNotification(errorMsg, 'error');
+                }
+                return { success: false, error: errorMsg };
             }
-
-            document.body.appendChild(form);
-            form.submit();
-            document.body.removeChild(form);
         }
 
         function showCertificateDetails(certId) {

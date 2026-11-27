@@ -37,6 +37,12 @@ class CertificateController extends Controller
         }
     }
 
+    protected function getDownloadFilename(Certificate $certificate, string $suffix): string
+    {
+        $domainName = str_replace('*', 'wildcard', $certificate->domain->name);
+        return $domainName . '_' . $certificate->id . $suffix;
+    }
+
     public function previewCsrConfig(Request $request, Domain $domain)
     {
         $this->authorizeAccess($domain);
@@ -385,6 +391,20 @@ class CertificateController extends Controller
             return response()->json(['error' => 'Password required'], 400);
         }
 
+        if ($certificate->pfx_password) {
+            try {
+                if ($password !== decrypt($certificate->pfx_password)) {
+                    return response()->json(['error' => 'Invalid PFX password.'], 403);
+                }
+            } catch (\Exception $e) {
+                return response()->json(['error' => 'Unable to verify stored PFX password.'], 500);
+            }
+        }
+
+        if (!$certificate->private_key) {
+            return response()->json(['error' => 'No private key available for this certificate.'], 400);
+        }
+
         try {
             $chain = $this->certService->getChain($certificate, false);
             $pfxData = $this->certService->generatePfx(
@@ -400,7 +420,7 @@ class CertificateController extends Controller
 
             return response($pfxData)
                 ->header('Content-Type', 'application/x-pkcs12')
-                ->header('Content-Disposition', 'attachment; filename="' . $certificate->domain->name . '_' . $certificate->id . '.pfx"');
+                ->header('Content-Disposition', 'attachment; filename="' . $this->getDownloadFilename($certificate, '.pfx') . '"');
 
         } catch (\Exception $e) {
             return response()->json(['error' => $e->getMessage()], 400);
@@ -420,6 +440,20 @@ class CertificateController extends Controller
             return response()->json(['error' => 'Password required'], 400);
         }
 
+        if ($certificate->pfx_password) {
+            try {
+                if ($password !== decrypt($certificate->pfx_password)) {
+                    return response()->json(['error' => 'Invalid PFX password.'], 403);
+                }
+            } catch (\Exception $e) {
+                return response()->json(['error' => 'Unable to verify stored PFX password.'], 500);
+            }
+        }
+
+        if (!$certificate->private_key) {
+            return response()->json(['error' => 'No private key available for this certificate.'], 400);
+        }
+
         try {
             $chain = $this->certService->getChain($certificate, false);
             $pfxData = $this->certService->generateLegacyPfx(
@@ -435,7 +469,7 @@ class CertificateController extends Controller
 
             return response($pfxData)
                 ->header('Content-Type', 'application/x-pkcs12')
-                ->header('Content-Disposition', 'attachment; filename="' . $certificate->domain->name . '_' . $certificate->id . '-legacy.pfx"');
+                ->header('Content-Disposition', 'attachment; filename="' . $this->getDownloadFilename($certificate, '-legacy.pfx') . '"');
 
         } catch (\Exception $e) {
             return response()->json(['error' => $e->getMessage()], 400);
@@ -502,19 +536,21 @@ class CertificateController extends Controller
                 AuditLog::log('cert_download', "Downloaded certificate for domain: {$certificate->domain->name}");
                 return response($certificate->certificate)
                     ->header('Content-Type', 'application/x-x509-ca-cert')
-                    ->header('Content-Disposition', 'attachment; filename="' . $certificate->domain->name . '_' . $certificate->id . '.cer"');
+                    ->header('Content-Disposition', 'attachment; filename="' . $this->getDownloadFilename($certificate, '.cer') . '"');
             case 'chain':
                 $chain = $this->certService->getChain($certificate);
                 $content = $certificate->certificate . "\n" . implode("\n", $chain);
                 AuditLog::log('cert_chain_download', "Downloaded certificate chain for domain: {$certificate->domain->name}");
                 return response($content)
                     ->header('Content-Type', 'application/x-pem-file')
-                    ->header('Content-Disposition', 'attachment; filename="' . $certificate->domain->name . '_' . $certificate->id . '-chain.pem"');
+                    ->header('Content-Disposition', 'attachment; filename="' . $this->getDownloadFilename($certificate, '-chain.pem') . '"');
             case 'csr':
                 AuditLog::log('csr_download', "Downloaded CSR for domain: {$certificate->domain->name}");
                 return response($certificate->csr)
                     ->header('Content-Type', 'application/x-pem-file')
-                    ->header('Content-Disposition', 'attachment; filename="' . $certificate->domain->name . '_' . $certificate->id . '.csr"');
+                    ->header('Content-Disposition', 'attachment; filename="' . $this->getDownloadFilename($certificate, '.csr') . '"');
+            case 'pfx':
+                return $this->generatePfx(request(), $certificate);
             case 'key':
                 if (!request()->isMethod('post')) {
                     abort(405, 'Method Not Allowed. Please use POST to transmit sensitive data.');
@@ -524,14 +560,18 @@ class CertificateController extends Controller
                     return response()->json(['error' => 'Password required or no PFX generated yet.'], 403);
                 }
                 
-                if ($password !== decrypt($certificate->pfx_password)) {
-                    return response()->json(['error' => 'Invalid PFX password.'], 403);
+                try {
+                    if ($password !== decrypt($certificate->pfx_password)) {
+                        return response()->json(['error' => 'Invalid PFX password.'], 403);
+                    }
+                } catch (\Exception $e) {
+                    return response()->json(['error' => 'Unable to verify stored PFX password.'], 500);
                 }
 
                 AuditLog::log('key_download', "Downloaded private key for domain: {$certificate->domain->name}");
                 return response(decrypt($certificate->private_key))
                     ->header('Content-Type', 'application/x-pem-file')
-                    ->header('Content-Disposition', 'attachment; filename="' . $certificate->domain->name . '_' . $certificate->id . '.key"');
+                    ->header('Content-Disposition', 'attachment; filename="' . $this->getDownloadFilename($certificate, '.key') . '"');
         }
     }
 
