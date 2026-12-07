@@ -160,6 +160,14 @@ class DashboardListTest extends TestCase
             'expiry_date' => Carbon::now()->addDays(10),
         ]);
 
+        $dMid = Domain::create(['name' => 'mid-manual.test', 'is_enabled' => true]);
+        Certificate::create([
+            'domain_id' => $dMid->id,
+            'status' => 'issued',
+            'request_type' => 'manual',
+            'expiry_date' => Carbon::now()->addDays(45),
+        ]);
+
         $dLong = Domain::create(['name' => 'long-adcs.test', 'is_enabled' => true]);
         Certificate::create([
             'domain_id' => $dLong->id,
@@ -183,11 +191,18 @@ class DashboardListTest extends TestCase
             'end_date' => Carbon::now()->addDays(12),
         ]);
 
-        // Default 60 days sees short-acme and Entra, not 120d ADCS
+        // Default 30 days sees short-acme and Entra, not 45d manual or 120d ADCS
         $response = $this->get('/');
         $response->assertStatus(200);
         $response->assertSee('short-acme.test');
         $response->assertSee('My Entra App');
+        $response->assertDontSee('mid-manual.test');
+        $response->assertDontSee('long-adcs.test');
+
+        // 60 days sees 45d manual too
+        $response = $this->get('/?days=60');
+        $response->assertStatus(200);
+        $response->assertSee('mid-manual.test');
         $response->assertDontSee('long-adcs.test');
 
         // 180 days sees long-adcs too

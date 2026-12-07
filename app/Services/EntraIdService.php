@@ -17,6 +17,7 @@ class EntraIdService
     protected $accessToken;
     protected $seenAppIds = [];
     protected $seenSecrets = [];
+    protected $appRegData = [];
 
     public function __construct()
     {
@@ -57,6 +58,7 @@ class EntraIdService
         
         $this->seenAppIds = [];
         $this->seenSecrets = [];
+        $this->appRegData = [];
 
         // Sync App Registrations
         $this->syncAppRegistrations($token);
@@ -97,17 +99,26 @@ class EntraIdService
             if ($response->successful()) {
                 $data = $response->json();
                 foreach ($data['value'] as $appData) {
+                    $hasOwnCredentials = !empty($appData['passwordCredentials']) || !empty($appData['keyCredentials']);
+                    $existing = EntraApp::where('app_id', $appData['appId'])->first();
+
+                    $updateData = [
+                        'display_name' => $appData['displayName'],
+                        'object_id' => $appData['id'], // Prefer App Reg ID for App Regs & App Proxy lookups
+                        'last_sync' => now(),
+                    ];
+
+                    if (!$existing || $hasOwnCredentials || $existing->type !== 'app_proxy') {
+                        $updateData['type'] = 'app_registration';
+                    }
+
                     $app = EntraApp::updateOrCreate(
                         ['app_id' => $appData['appId']],
-                        [
-                            'display_name' => $appData['displayName'],
-                            'object_id' => $appData['id'], // Prefer App Reg ID for App Regs
-                            'type' => 'app_registration',
-                            'last_sync' => now(),
-                        ]
+                        $updateData
                     );
 
                     $this->seenAppIds[] = $appData['appId'];
+                    $this->appRegData[$app->id] = ['has_credentials' => $hasOwnCredentials];
                     $this->syncSecrets($app, $appData);
                 }
                 $url = $data['@odata.nextLink'] ?? null;
@@ -120,7 +131,7 @@ class EntraIdService
 
     protected function syncEnterpriseApps($token)
     {
-        $url = "https://graph.microsoft.com/v1.0/servicePrincipals?\$select=id,appId,displayName,appOwnerOrganizationId,passwordCredentials,keyCredentials";
+        $url = "https://graph.microsoft.com/v1.0/servicePrincipals?\$select=id,appId,displayName,appOwnerOrganizationId,servicePrincipalType,preferredSingleSignOnMode,tags,passwordCredentials,keyCredentials";
         
         while ($url) {
             $response = Http::withToken($token)->get($url);
@@ -133,11 +144,27 @@ class EntraIdService
                         
                         if ($app) {
                             // Already exists (probably from syncAppRegistrations)
-                            // We keep the App Reg object_id as it is needed for App Proxy/Client Secrets
-                            $app->update([
+                            // Keep the App Reg object_id as it is needed for App Proxy lookups,
+                            // but classify as enterprise_app or app_proxy when credentials/SSO live on the SP.
+                            $hasAppRegCredentials = $this->appRegData[$app->id]['has_credentials'] ?? false;
+                            $hasSpCredentials = !empty($appData['passwordCredentials']) || !empty($appData['keyCredentials']);
+                            $isSamlApp = ($appData['preferredSingleSignOnMode'] ?? null) === 'saml';
+                            $isOnPremApp = in_array('WindowsAzureActiveDirectoryOnPremApp', $appData['tags'] ?? [], true);
+
+                            $updateData = [
                                 'display_name' => $appData['displayName'],
                                 'last_sync' => now(),
-                            ]);
+                            ];
+
+                            if (!$hasAppRegCredentials) {
+                                if ($isOnPremApp) {
+                                    $updateData['type'] = 'app_proxy';
+                                } elseif ($isSamlApp || $hasSpCredentials) {
+                                    $updateData['type'] = 'enterprise_app';
+                                }
+                            }
+
+                            $app->update($updateData);
                         } else {
                             // New Enterprise App only
                             $app = EntraApp::create([
@@ -167,8 +194,13 @@ class EntraIdService
     protected function syncAppProxyCertificates($token)
     {
         // Microsoft Graph list endpoints often omit onPremisesPublishing content.
-        // We must fetch it individually for each app that we have already discovered and is active.
-        $apps = EntraApp::where('type', 'app_registration')
+        // We must fetch it individually for each app that has an Application object in /applications.
+        $appIds = array_keys($this->appRegData);
+        if (empty($appIds)) {
+            return;
+        }
+
+        $apps = EntraApp::whereIn('id', $appIds)
             ->whereIn('app_id', $this->seenAppIds)
             ->get();
         
@@ -188,8 +220,13 @@ class EntraIdService
 
             if ($response->successful()) {
                 $appData = $response->json();
-                if (isset($appData['onPremisesPublishing']['verifiedCustomDomainCertificatesMetadata'])) {
-                    $this->syncSecrets($app, $appData);
+                if (!empty($appData['onPremisesPublishing'])) {
+                    if ($app->type !== 'app_proxy') {
+                        $app->update(['type' => 'app_proxy']);
+                    }
+                    if (isset($appData['onPremisesPublishing']['verifiedCustomDomainCertificatesMetadata'])) {
+                        $this->syncSecrets($app, $appData);
+                    }
                 }
             } else {
                 Log::error("Failed to sync App Proxy Cert for {$app->display_name}: " . $response->body());
@@ -261,8 +298,21 @@ class EntraIdService
 
         // Secrets
         if (isset($data['passwordCredentials'])) {
+            $keyCredentialIds = array_filter(array_column($data['keyCredentials'] ?? [], 'keyId'));
+            $keyCredentialCustomIds = array_filter(array_column($data['keyCredentials'] ?? [], 'customKeyIdentifier'));
+
             foreach ($data['passwordCredentials'] as $secret) {
                 $keyId = $secret['keyId'];
+
+                // Entra ID mirrors SAML/signing certificates' private-key companion entry in passwordCredentials
+                // with the same keyId and customKeyIdentifier as the corresponding keyCredential.
+                if (in_array($keyId, $keyCredentialIds, true)) {
+                    continue;
+                }
+                if (!empty($secret['customKeyIdentifier']) && in_array($secret['customKeyIdentifier'], $keyCredentialCustomIds, true)) {
+                    continue;
+                }
+
                 $this->seenSecrets[$app->id][] = $keyId;
 
                 $exists = EntraAppSecret::where('entra_app_id', $app->id)->where('key_id', $keyId)->exists();

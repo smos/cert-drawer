@@ -19,7 +19,7 @@ class DashboardController extends Controller
     public function index(Request $request)
     {
         $search = $request->input('search');
-        $daysParam = $request->input('days', '60');
+        $daysParam = $request->input('days', '30');
         $typeFilter = $request->input('type', 'all');
         $view = $request->input('view', 'list');
 
@@ -35,7 +35,7 @@ class DashboardController extends Controller
             $endOfCalendar = Carbon::now()->addYears(10)->endOfDay();
             $days = 'all';
         } else {
-            $daysInt = in_array((int) $daysParam, [14, 30, 60, 90, 180, 365], true) ? (int) $daysParam : 60;
+            $daysInt = in_array((int) $daysParam, [14, 30, 60, 90, 180, 365], true) ? (int) $daysParam : 30;
             $endOfCalendar = Carbon::now()->addDays($daysInt)->endOfDay();
             $days = (string) $daysInt;
         }

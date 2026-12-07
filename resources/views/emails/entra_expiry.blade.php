@@ -21,7 +21,7 @@
             @endphp
             <tr>
                 <td><strong>{{ $item->app->display_name }}</strong><br><small>App ID: {{ $item->app->app_id }}</small></td>
-                <td>{{ ucfirst($item->type) }}</td>
+                <td>{{ ucfirst(str_replace('_', ' ', $item->type)) }}</td>
                 <td>{{ $item->display_name ?: 'N/A' }} @if($item->hint) (Hint: {{ $item->hint }}) @endif</td>
                 <td style="color: {{ $color }}; font-weight: bold;">{{ $item->end_date->format('Y-m-d') }}</td>
                 <td style="color: {{ $color }}; font-weight: bold;">{{ $status }}</td>

@@ -1733,7 +1733,7 @@
                     <button class="btn" onclick="closeDrawer()" style="background:none; border:none; font-size:1.5rem; cursor:pointer;">&times;</button>
                 </div>
                 <p style="color:#666; margin-top:-10px;">Application ID: ${app.app_id}</p>
-                <p style="color:#888; font-size:0.9rem; margin-top:-5px;">Object ID: ${app.object_id}</p>
+                <p style="color:#888; font-size:0.9rem; margin-top:-5px;">Object ID: ${app.object_id} | Type: ${(app.type || '').replaceAll('_', ' ')}</p>
 
                 <div style="margin-top:20px;">
                     <h3>Secrets & Certificates</h3>
@@ -1760,7 +1760,7 @@
 
                 html += `
                     <tr style="border-bottom:1px solid #f9f9f9; ${isExpired ? 'opacity: 0.5;' : ''}">
-                        <td style="padding:10px 5px;"><span class="tag ${secret.type === 'certificate' ? 'server' : 'client'}">${secret.type}</span></td>
+                        <td style="padding:10px 5px;"><span class="tag ${secret.type === 'secret' ? 'client' : 'server'}">${secret.type.replaceAll('_', ' ')}</span></td>
                         <td style="padding:10px 5px;">
                             ${secret.display_name || 'No name'}<br>
                             <small style="color:#888;">${secret.hint ? 'Hint: ' + secret.hint : (secret.thumbprint ? 'Thumb: ' + secret.thumbprint.substring(0,8) : '')}</small>

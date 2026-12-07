@@ -265,4 +265,189 @@ class EntraIdServiceTest extends TestCase
         $this->assertNotNull($appRemovedLog, "Should log app removal");
         $this->assertNotNull($secretRemovedLog, "Should log secret removal");
     }
+
+    public function test_sync_classifies_saml_enterprise_app_app_registration_and_app_proxy_without_duplicate_saml_secret()
+    {
+        Setting::updateOrCreate(['key' => 'entra_tenant_id'], ['value' => 'test-tenant']);
+        Setting::updateOrCreate(['key' => 'entra_client_id'], ['value' => 'test-client']);
+        Setting::updateOrCreate(['key' => 'entra_client_secret'], ['value' => 'test-secret']);
+
+        $start = now()->subDays(10)->toIso8601String();
+        $end = now()->addYears(3)->toIso8601String();
+        $samlCki = base64_encode(hex2bin('f4bdc4376c0a8f0b0ec323160d6a10df0a2e58f2b6cc6d64d81ca115d5cd964d'));
+
+        // Pre-seed a stale bogus 'secret' row (from older syncs) for the SAML app to ensure resync prunes it
+        $staleSamlApp = EntraApp::create([
+            'app_id' => 'app-saml',
+            'object_id' => 'obj-saml',
+            'display_name' => 'Autodesk SSO',
+            'type' => 'app_registration',
+        ]);
+        EntraAppSecret::create([
+            'entra_app_id' => $staleSamlApp->id,
+            'key_id' => 'saml-sign-key',
+            'display_name' => 'CN=Microsoft Azure Federated SSO Certificate',
+            'type' => 'secret',
+            'start_date' => $start,
+            'end_date' => $end,
+        ]);
+
+        \Illuminate\Support\Facades\Http::fake(function ($request) use ($start, $end, $samlCki) {
+            if (str_contains($request->url(), 'login.microsoftonline.com')) {
+                return \Illuminate\Support\Facades\Http::response(['access_token' => 'mock-token']);
+            }
+            if (str_contains($request->url(), 'v1.0/applications')) {
+                return \Illuminate\Support\Facades\Http::response([
+                    'value' => [
+                        [
+                            'id' => 'obj-reg',
+                            'appId' => 'app-reg',
+                            'displayName' => 'Monitor App Reg',
+                            'passwordCredentials' => [
+                                [
+                                    'keyId' => 'reg-secret-1',
+                                    'displayName' => 'Client Secret',
+                                    'hint' => 'abc',
+                                    'customKeyIdentifier' => null,
+                                    'startDateTime' => $start,
+                                    'endDateTime' => $end,
+                                ],
+                            ],
+                            'keyCredentials' => [],
+                        ],
+                        [
+                            'id' => 'obj-saml',
+                            'appId' => 'app-saml',
+                            'displayName' => 'Autodesk SSO',
+                            'passwordCredentials' => [],
+                            'keyCredentials' => [],
+                        ],
+                        [
+                            'id' => 'obj-proxy',
+                            'appId' => 'app-proxy',
+                            'displayName' => 'Intranet',
+                            'passwordCredentials' => [],
+                            'keyCredentials' => [],
+                        ],
+                    ],
+                ]);
+            }
+            if (str_contains($request->url(), 'v1.0/servicePrincipals')) {
+                return \Illuminate\Support\Facades\Http::response([
+                    'value' => [
+                        [
+                            'id' => 'sp-reg',
+                            'appId' => 'app-reg',
+                            'displayName' => 'Monitor App Reg',
+                            'appOwnerOrganizationId' => 'my-org',
+                            'servicePrincipalType' => 'Application',
+                            'preferredSingleSignOnMode' => null,
+                            'tags' => ['HideApp'],
+                            'passwordCredentials' => [],
+                            'keyCredentials' => [],
+                        ],
+                        [
+                            'id' => 'sp-saml',
+                            'appId' => 'app-saml',
+                            'displayName' => 'Autodesk SSO',
+                            'appOwnerOrganizationId' => 'my-org',
+                            'servicePrincipalType' => 'Application',
+                            'preferredSingleSignOnMode' => 'saml',
+                            'tags' => ['WindowsAzureActiveDirectoryIntegratedApp'],
+                            'passwordCredentials' => [
+                                [
+                                    'keyId' => 'saml-sign-key',
+                                    'displayName' => 'CN=Microsoft Azure Federated SSO Certificate',
+                                    'hint' => null,
+                                    'customKeyIdentifier' => $samlCki,
+                                    'startDateTime' => $start,
+                                    'endDateTime' => $end,
+                                ],
+                            ],
+                            'keyCredentials' => [
+                                [
+                                    'keyId' => 'saml-verify-key',
+                                    'displayName' => 'CN=Microsoft Azure Federated SSO Certificate',
+                                    'type' => 'AsymmetricX509Cert',
+                                    'usage' => 'Verify',
+                                    'customKeyIdentifier' => $samlCki,
+                                    'startDateTime' => $start,
+                                    'endDateTime' => $end,
+                                ],
+                                [
+                                    'keyId' => 'saml-sign-key',
+                                    'displayName' => 'CN=Microsoft Azure Federated SSO Certificate',
+                                    'type' => 'AsymmetricX509Cert',
+                                    'usage' => 'Sign',
+                                    'customKeyIdentifier' => $samlCki,
+                                    'startDateTime' => $start,
+                                    'endDateTime' => $end,
+                                ],
+                            ],
+                        ],
+                        [
+                            'id' => 'sp-proxy',
+                            'appId' => 'app-proxy',
+                            'displayName' => 'Intranet',
+                            'appOwnerOrganizationId' => 'my-org',
+                            'servicePrincipalType' => 'Application',
+                            'preferredSingleSignOnMode' => null,
+                            'tags' => ['WindowsAzureActiveDirectoryOnPremApp'],
+                            'passwordCredentials' => [],
+                            'keyCredentials' => [],
+                        ],
+                    ],
+                ]);
+            }
+            if (str_contains($request->url(), 'beta/applications/obj-proxy')) {
+                return \Illuminate\Support\Facades\Http::response([
+                    'onPremisesPublishing' => [
+                        'externalUrl' => 'https://intranet.example.com/',
+                        'verifiedCustomDomainCertificatesMetadata' => [
+                            'subjectName' => 'intranet.example.com',
+                            'thumbprint' => 'B91A198A63C53CC0C1F0EA660527447780DBF563',
+                            'issueDate' => $start,
+                            'expiryDate' => $end,
+                        ],
+                    ],
+                ]);
+            }
+            if (str_contains($request->url(), 'beta/applications/')) {
+                return \Illuminate\Support\Facades\Http::response(['onPremisesPublishing' => null]);
+            }
+            return \Illuminate\Support\Facades\Http::response([], 404);
+        });
+
+        $service = new EntraIdService();
+        $service->syncApplications();
+
+        // 1. App Registration
+        $regApp = EntraApp::where('app_id', 'app-reg')->first();
+        $this->assertEquals('app_registration', $regApp->type);
+        $this->assertCount(1, $regApp->secrets);
+        $this->assertEquals('secret', $regApp->secrets->first()->type);
+
+        // 2. SAML Enterprise App: classified as enterprise_app, only 1 certificate, 0 secrets
+        $samlApp = EntraApp::where('app_id', 'app-saml')->first();
+        $this->assertEquals('enterprise_app', $samlApp->type);
+        $this->assertCount(1, $samlApp->secrets);
+        $this->assertEquals('certificate', $samlApp->secrets->first()->type);
+        $this->assertNull($samlApp->secrets()->where('type', 'secret')->first());
+
+        // 3. App Proxy: classified as app_proxy, 1 app_proxy_certificate
+        $proxyApp = EntraApp::where('app_id', 'app-proxy')->first();
+        $this->assertEquals('app_proxy', $proxyApp->type);
+        $this->assertCount(1, $proxyApp->secrets);
+        $this->assertEquals('app_proxy_certificate', $proxyApp->secrets->first()->type);
+
+        // Re-sync again to ensure app_proxy and enterprise_app types and certs remain stable
+        $service->syncApplications();
+
+        $proxyApp->refresh();
+        $samlApp->refresh();
+        $this->assertEquals('app_proxy', $proxyApp->type);
+        $this->assertCount(1, $proxyApp->secrets);
+        $this->assertEquals('enterprise_app', $samlApp->type);
+        $this->assertCount(1, $samlApp->secrets);
+    }
 }
