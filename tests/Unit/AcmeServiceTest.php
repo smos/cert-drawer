@@ -174,4 +174,55 @@ class AcmeServiceTest extends TestCase
 
         $this->acmeService->resolveDirectoryUrl($cert, $settings);
     }
+
+    public function test_gets_unique_non_empty_configured_directory_urls()
+    {
+        $settings = [
+            'acme_url_dv' => ' https://acme.example.com/dv ',
+            'acme_url_san' => 'https://acme.example.com/dv-san',
+            'acme_url_wildcard' => 'https://acme.example.com/dv', // duplicate
+            'acme_url_ov' => '',
+            'acme_url_ov_san' => '   ',
+            'other_key' => 'https://ignored.example.com',
+        ];
+
+        $urls = $this->acmeService->getConfiguredDirectoryUrls($settings);
+
+        $this->assertSame([
+            'https://acme.example.com/dv',
+            'https://acme.example.com/dv-san',
+        ], $urls);
+    }
+
+    public function test_check_in_calls_get_on_each_unique_url_and_reports_failures_without_throwing()
+    {
+        $fakeAcme = new class extends AcmeService {
+            public array $called = [];
+
+            protected function curl(string $url, $body = null, $method = null)
+            {
+                $this->called[] = ['url' => $url, 'body' => $body, 'method' => $method];
+                if (str_contains($url, 'failing')) {
+                    throw new Exception('Connection timed out');
+                }
+                return ['newNonce' => $url . '/nonce'];
+            }
+        };
+
+        $results = $fakeAcme->checkIn([
+            'acme_url_dv' => 'https://acme.example.com/dv',
+            'acme_url_san' => 'https://acme.example.com/dv',
+            'acme_url_ov' => 'https://acme.example.com/failing',
+        ]);
+
+        $this->assertSame([
+            ['url' => 'https://acme.example.com/dv', 'body' => null, 'method' => null],
+            ['url' => 'https://acme.example.com/failing', 'body' => null, 'method' => null],
+        ], $fakeAcme->called);
+
+        $this->assertSame([
+            ['url' => 'https://acme.example.com/dv', 'ok' => true],
+            ['url' => 'https://acme.example.com/failing', 'ok' => false, 'error' => 'Connection timed out'],
+        ], $results);
+    }
 }

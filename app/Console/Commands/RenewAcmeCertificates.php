@@ -25,6 +25,8 @@ class RenewAcmeCertificates extends Command
     public function handle()
     {
         $dryRun = $this->option('dry-run');
+        $this->performDailyCheckIn((bool) $dryRun);
+
         $thresholdDays = (int) (Setting::where('key', 'acme_renewal_days')->value('value') ?? 30);
         $recipientsString = Setting::where('key', 'cert_mail_recipients')->value('value') ?? '';
         $recipients = array_filter(array_map('trim', explode(',', $recipientsString)));
@@ -206,5 +208,44 @@ class RenewAcmeCertificates extends Command
         }
 
         return 0;
+    }
+
+    protected function performDailyCheckIn(bool $dryRun): void
+    {
+        $acmeSettings = Setting::whereIn('key', AcmeService::DIRECTORY_URL_SETTINGS)
+            ->pluck('value', 'key')
+            ->toArray();
+
+        $urls = [];
+        foreach (AcmeService::DIRECTORY_URL_SETTINGS as $key) {
+            $url = trim((string) ($acmeSettings[$key] ?? ''));
+            if ($url !== '' && !in_array($url, $urls, true)) {
+                $urls[] = $url;
+            }
+        }
+
+        if (empty($urls)) {
+            $this->info('No ACME directory URLs configured; skipping daily check-in.');
+            return;
+        }
+
+        if ($dryRun) {
+            foreach ($urls as $url) {
+                $this->info("[DRY RUN] Would check in with ACME directory: {$url}");
+            }
+            return;
+        }
+
+        $results = app(AcmeService::class)->checkIn($acmeSettings);
+
+        foreach ($results as $result) {
+            if ($result['ok']) {
+                $this->info("ACME check-in succeeded: {$result['url']}");
+                Log::info("ACME check-in succeeded for {$result['url']}");
+            } else {
+                $this->warn("ACME check-in failed for {$result['url']}: {$result['error']}");
+                Log::warning("ACME check-in failed for {$result['url']}: {$result['error']}");
+            }
+        }
     }
 }

@@ -177,4 +177,71 @@ class AcmeOvTest extends TestCase
         $this->assertEquals('https://acme.example.com/custom-ov-san', Setting::where('key', 'acme_url_ov_san')->value('value'));
         $this->assertEquals('https://acme.example.com/custom-ov-wildcard', Setting::where('key', 'acme_url_ov_wildcard')->value('value'));
     }
+
+    public function test_renew_acme_command_performs_daily_check_in_when_no_certs_due()
+    {
+        Setting::updateOrCreate(['key' => 'acme_url_dv'], ['value' => 'https://acme.example.com/dv']);
+
+        $mockAcme = Mockery::mock(AcmeService::class);
+        $mockAcme->shouldReceive('checkIn')
+            ->once()
+            ->andReturn([
+                ['url' => 'https://acme.example.com/dv', 'ok' => true],
+            ]);
+        $mockAcme->shouldNotReceive('issueCertificate');
+        $this->app->instance(AcmeService::class, $mockAcme);
+
+        $this->artisan('certificates:renew-acme')
+            ->expectsOutputToContain('ACME check-in succeeded: https://acme.example.com/dv')
+            ->expectsOutputToContain('No ACME certificates need renewal.')
+            ->assertExitCode(0);
+    }
+
+    public function test_renew_acme_dry_run_skips_outbound_check_in()
+    {
+        Setting::updateOrCreate(['key' => 'acme_url_dv'], ['value' => 'https://acme.example.com/dv']);
+
+        $mockAcme = Mockery::mock(AcmeService::class);
+        $mockAcme->shouldNotReceive('checkIn');
+        $this->app->instance(AcmeService::class, $mockAcme);
+
+        $this->artisan('certificates:renew-acme --dry-run')
+            ->expectsOutputToContain('[DRY RUN] Would check in with ACME directory: https://acme.example.com/dv')
+            ->assertExitCode(0);
+    }
+
+    public function test_check_in_failure_does_not_block_certificate_renewal()
+    {
+        Setting::updateOrCreate(['key' => 'acme_renewal_days'], ['value' => '30']);
+        Setting::updateOrCreate(['key' => 'acme_url_dv'], ['value' => 'https://acme.example.com/dv']);
+
+        $domain = Domain::create(['name' => 'resilient.example.com', 'is_enabled' => true]);
+        $certService = app(CertificateService::class);
+        $pair = $certService->generateSelfSignedCert(['commonName' => $domain->name]);
+
+        $domain->certificates()->create([
+            'request_type' => 'acme',
+            'acme_type' => 'dv',
+            'status' => 'issued',
+            'certificate' => $pair['certificate'],
+            'csr' => 'dummy-csr',
+            'expiry_date' => now()->addDays(5),
+        ]);
+
+        $mockAcme = Mockery::mock(AcmeService::class);
+        $mockAcme->shouldReceive('checkIn')
+            ->once()
+            ->andReturn([
+                ['url' => 'https://acme.example.com/dv', 'ok' => false, 'error' => 'Timeout'],
+            ]);
+        $mockAcme->shouldReceive('issueCertificate')
+            ->once()
+            ->andReturn(true);
+        $this->app->instance(AcmeService::class, $mockAcme);
+
+        $this->artisan('certificates:renew-acme')
+            ->expectsOutputToContain('ACME check-in failed for https://acme.example.com/dv: Timeout')
+            ->expectsOutputToContain('Successfully renewed ACME (DV) certificate for resilient.example.com')
+            ->assertExitCode(0);
+    }
 }

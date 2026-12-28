@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\AuditLog;
 use App\Models\Certificate;
 use App\Models\Setting;
+use App\Support\AppAgent;
 use Exception;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -13,6 +14,15 @@ use App\Mail\TestMail; // We'll use a generic alert or just simple mail for now 
 
 class AcmeService
 {
+    public const DIRECTORY_URL_SETTINGS = [
+        'acme_url_dv',
+        'acme_url_san',
+        'acme_url_wildcard',
+        'acme_url_ov',
+        'acme_url_ov_san',
+        'acme_url_ov_wildcard',
+    ];
+
     protected ?string $accountKey = null;
     protected ?string $nonce = null;
     protected ?string $accountUrl = null;
@@ -117,6 +127,41 @@ class AcmeService
             ]);
             throw $e;
         }
+    }
+
+    public function getConfiguredDirectoryUrls(?array $settings = null): array
+    {
+        if ($settings === null) {
+            $settings = Setting::whereIn('key', self::DIRECTORY_URL_SETTINGS)
+                ->pluck('value', 'key')
+                ->toArray();
+        }
+
+        $urls = [];
+        foreach (self::DIRECTORY_URL_SETTINGS as $key) {
+            $url = trim((string) ($settings[$key] ?? ''));
+            if ($url !== '' && !in_array($url, $urls, true)) {
+                $urls[] = $url;
+            }
+        }
+
+        return $urls;
+    }
+
+    public function checkIn(?array $settings = null): array
+    {
+        $results = [];
+
+        foreach ($this->getConfiguredDirectoryUrls($settings) as $url) {
+            try {
+                $this->request('GET', $url);
+                $results[] = ['url' => $url, 'ok' => true];
+            } catch (Exception $e) {
+                $results[] = ['url' => $url, 'ok' => false, 'error' => $e->getMessage()];
+            }
+        }
+
+        return $results;
     }
 
     public function resolveDirectoryUrl(Certificate $certificate, ?array $settings = null): string
@@ -385,6 +430,7 @@ class AcmeService
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_HEADER, true);
         curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+        curl_setopt($ch, CURLOPT_USERAGENT, AppAgent::userAgent());
         
         if ($body) {
             curl_setopt($ch, CURLOPT_POST, true);
@@ -396,6 +442,11 @@ class AcmeService
         }
 
         $response = curl_exec($ch);
+        if ($response === false) {
+            $error = curl_error($ch);
+            curl_close($ch);
+            throw new Exception("ACME request failed: {$error}");
+        }
         $headerSize = curl_getinfo($ch, CURLINFO_HEADER_SIZE);
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $header = substr($response, 0, $headerSize);

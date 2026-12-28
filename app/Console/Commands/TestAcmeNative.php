@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Models\Certificate;
 use App\Models\Setting;
+use App\Support\AppAgent;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Storage;
 use Exception;
@@ -337,6 +338,7 @@ class AcmeNativeClient
         curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
         curl_setopt($ch, CURLOPT_HEADER, true);
         curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+        curl_setopt($ch, CURLOPT_USERAGENT, AppAgent::userAgent());
         
         if ($body) {
             curl_setopt($ch, CURLOPT_POST, true);

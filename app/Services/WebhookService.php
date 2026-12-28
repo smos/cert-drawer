@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Setting;
+use App\Support\AppAgent;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
@@ -130,7 +131,7 @@ class WebhookService
         
         $headers = [
             'Content-Type' => 'application/json',
-            'User-Agent' => 'CertDrawer/1.0',
+            'User-Agent' => AppAgent::userAgent(),
         ];
 
         if (!empty($secret)) {
