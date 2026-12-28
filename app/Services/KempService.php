@@ -466,4 +466,92 @@ class KempService
 
         return null;
     }
+
+    /**
+     * Non-destructively probe Kemp API v2 permissions required for certificate deployment.
+     * Note: Does not run addcert, modvs, or delcert to avoid modifying device state.
+     */
+    public function checkPermissions(Automation $automation, array $certs = []): array
+    {
+        $hostname = $automation->hostname;
+        $apiKey = $automation->getDecryptedPassword();
+        $url = "https://{$hostname}/accessv2";
+
+        $permissions = [
+            'listcert' => [
+                'ok' => true,
+                'label' => 'Certificates: List (listcert)',
+                'message' => null,
+            ],
+            'readcert' => [
+                'ok' => null,
+                'label' => 'Certificates: Read (readcert)',
+                'message' => null,
+            ],
+            'listvs' => [
+                'ok' => null,
+                'label' => 'Virtual Services: List (listvs)',
+                'message' => null,
+            ],
+            'write' => [
+                'ok' => null,
+                'label' => 'Certificates & VS: Write (addcert, modvs, delcert)',
+                'message' => 'Not actively tested (avoids modifying certificates or Virtual Services).',
+            ],
+        ];
+
+        // 1. Probe listvs (read-only; required for VS auto-discovery)
+        try {
+            $resp = Http::withoutVerifying()
+                ->timeout(10)
+                ->post($url, [
+                    'cmd' => 'listvs',
+                    'apikey' => $apiKey,
+                ]);
+
+            $data = $resp->json();
+            if ($resp->successful() && ($data['status'] ?? '') !== 'fail') {
+                $permissions['listvs']['ok'] = true;
+                $vsCount = is_array($data['VS'] ?? null) ? count($data['VS']) : 0;
+                $permissions['listvs']['message'] = "Found {$vsCount} Virtual Service(s).";
+            } else {
+                $msg = $data['error'] ?? $data['message'] ?? "HTTP {$resp->status()}";
+                $permissions['listvs']['ok'] = false;
+                $permissions['listvs']['message'] = $msg;
+            }
+        } catch (Exception $e) {
+            $permissions['listvs']['ok'] = null;
+            $permissions['listvs']['message'] = 'Could not verify: ' . $e->getMessage();
+        }
+
+        // 2. Probe readcert if at least one certificate exists (read-only; used for status/expiry checks)
+        $sampleCertName = $certs[0]['name'] ?? null;
+        if ($sampleCertName) {
+            try {
+                $resp = Http::withoutVerifying()
+                    ->timeout(10)
+                    ->post($url, [
+                        'cmd' => 'readcert',
+                        'apikey' => $apiKey,
+                        'cert' => $sampleCertName,
+                    ]);
+
+                $data = $resp->json();
+                if ($resp->successful() && ($data['status'] ?? '') === 'ok') {
+                    $permissions['readcert']['ok'] = true;
+                } else {
+                    $msg = $data['error'] ?? $data['message'] ?? "HTTP {$resp->status()}";
+                    $permissions['readcert']['ok'] = false;
+                    $permissions['readcert']['message'] = $msg;
+                }
+            } catch (Exception $e) {
+                $permissions['readcert']['ok'] = null;
+                $permissions['readcert']['message'] = 'Could not verify: ' . $e->getMessage();
+            }
+        } else {
+            $permissions['readcert']['message'] = 'Skipped (no certificates on device to test readcert).';
+        }
+
+        return $permissions;
+    }
 }

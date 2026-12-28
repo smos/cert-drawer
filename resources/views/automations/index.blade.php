@@ -144,7 +144,7 @@
 <div id="add-modal" class="modal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.5); z-index:1000;">
     <div style="background:white; width:600px; margin:50px auto; padding:30px; border-radius:8px; max-height:90vh; overflow-y:auto;">
         <h3>Add New Automation</h3>
-        <form id="add-form" action="{{ route('automations.store') }}" method="POST">
+        <form id="add-form" action="{{ route('automations.store') }}" method="POST" autocomplete="off">
             @csrf
             <div style="margin-bottom:15px">
                 <label>Domain</label><br>
@@ -165,11 +165,11 @@
             </div>
             <div style="margin-bottom:15px">
                 <label>Hostname / IP Address</label><br>
-                <input type="text" name="hostname" id="add-hostname" required style="width:100%; padding:8px; border:1px solid #ddd;" onchange="checkExistingCert()">
+                <input type="text" name="hostname" id="add-hostname" required autocomplete="off" data-lpignore="true" data-1p-ignore style="width:100%; padding:8px; border:1px solid #ddd;" onchange="checkExistingCert()">
             </div>
             <div style="margin-bottom:15px">
                 <label id="password-label">API Key / Password</label><br>
-                <input type="password" name="password" id="add-password" required style="width:100%; padding:8px; border:1px solid #ddd;" onchange="checkExistingCert()">
+                <input type="password" name="password" id="add-password" required autocomplete="new-password" data-lpignore="true" data-1p-ignore style="width:100%; padding:8px; border:1px solid #ddd;" onchange="checkExistingCert()">
             </div>
             
             <div id="cert-check-warning" style="display:none; background:#fff3cd; color:#856404; padding:10px; border-radius:4px; margin-bottom:15px; border:1px solid #ffeeba; font-size:0.85rem;">
@@ -191,7 +191,7 @@
 <div id="edit-modal" class="modal" style="display:none; position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(0,0,0,0.5); z-index:1000;">
     <div style="background:white; width:600px; margin:50px auto; padding:30px; border-radius:8px; max-height:90vh; overflow-y:auto;">
         <h3>Edit Automation</h3>
-        <form id="edit-form" method="POST">
+        <form id="edit-form" method="POST" autocomplete="off">
             @csrf
             @method('PUT')
             <div style="margin-bottom:15px">
@@ -212,11 +212,11 @@
             </div>
             <div style="margin-bottom:15px">
                 <label>Hostname / IP Address</label><br>
-                <input type="text" name="hostname" id="edit-hostname" required style="width:100%; padding:8px; border:1px solid #ddd;" onchange="checkExistingCert('edit')">
+                <input type="text" name="hostname" id="edit-hostname" required autocomplete="off" data-lpignore="true" data-1p-ignore style="width:100%; padding:8px; border:1px solid #ddd;" onchange="checkExistingCert('edit')">
             </div>
             <div style="margin-bottom:15px">
                 <label id="edit-password-label">API Key / Password (Leave blank to keep current)</label><br>
-                <input type="password" name="password" id="edit-password" style="width:100%; padding:8px; border:1px solid #ddd;" onchange="checkExistingCert('edit')">
+                <input type="password" name="password" id="edit-password" autocomplete="new-password" data-lpignore="true" data-1p-ignore style="width:100%; padding:8px; border:1px solid #ddd;" onchange="checkExistingCert('edit')">
             </div>
 
             <div id="edit-cert-check-warning" style="display:none; background:#fff3cd; color:#856404; padding:10px; border-radius:4px; margin-bottom:15px; border:1px solid #ffeeba; font-size:0.85rem;">
@@ -258,6 +258,10 @@
 
 <script>
     function openAddModal() {
+        document.getElementById('add-password').value = '';
+        const warningBox = document.getElementById('cert-check-warning');
+        warningBox.style.display = 'none';
+        warningBox.textContent = '';
         document.getElementById('add-modal').style.display = 'block';
         updateFormFields();
     }
@@ -298,7 +302,7 @@
             if (data.success) {
                 warningBox.innerHTML = data.message;
             } else {
-                warningBox.innerHTML = 'Could not verify device status: ' + data.message;
+                warningBox.textContent = 'Could not verify device status: ' + data.message;
             }
         })
         .catch(err => {
@@ -331,10 +335,42 @@
         })
         .then(res => res.json())
         .then(data => {
+            warningBox.innerHTML = '';
+            const span = document.createElement('span');
             if (data.success) {
-                warningBox.innerHTML = '<span style="color:#27ae60">✅ ' + data.message + ' (Found ' + data.count + ' certificates)</span>';
+                const hasWarnings = Array.isArray(data.warnings) && data.warnings.length > 0;
+                span.style.color = hasWarnings ? '#856404' : '#27ae60';
+                span.textContent = (hasWarnings ? '⚠️ ' : '✅ ') + data.message + ' (Found ' + data.count + ' certificates)';
+                warningBox.appendChild(span);
+
+                if (data.permissions && typeof data.permissions === 'object') {
+                    const list = document.createElement('ul');
+                    list.style.margin = '8px 0 0 18px';
+                    list.style.padding = '0';
+                    list.style.lineHeight = '1.5';
+
+                    Object.values(data.permissions).forEach(perm => {
+                        const li = document.createElement('li');
+                        let icon = 'ℹ️';
+                        let color = '#64748b';
+                        if (perm.ok === true) {
+                            icon = '✅';
+                            color = '#27ae60';
+                        } else if (perm.ok === false) {
+                            icon = '❌';
+                            color = '#c0392b';
+                        }
+                        li.style.color = color;
+                        li.textContent = icon + ' ' + perm.label + (perm.message ? ' — ' + perm.message : '');
+                        list.appendChild(li);
+                    });
+
+                    warningBox.appendChild(list);
+                }
             } else {
-                warningBox.innerHTML = '<span style="color:#c0392b">❌ ' + data.message + '</span>';
+                span.style.color = '#c0392b';
+                span.textContent = '❌ ' + data.message;
+                warningBox.appendChild(span);
             }
         })
         .catch(err => {
@@ -355,6 +391,14 @@
                 <div style="margin-bottom:15px; background: #e8f4fd; padding: 10px; border-radius: 4px; border-left: 4px solid #3498db; font-size: 0.85rem; color: #2c3e50;">
                     ℹ️ <strong>Auto-Discovery Enabled:</strong> Certificates are uploaded as <code>auto_&lt;domain&gt;_&lt;id&gt;</code> and automatically attached to all Virtual Services referencing this certificate naming method. Expired previous certificates are automatically pruned once unbound.
                 </div>
+                <details style="margin-bottom:15px; background:#f8f9fa; padding:10px 12px; border-radius:4px; border:1px solid #e2e8f0; font-size:0.82rem; color:#334155;">
+                    <summary style="cursor:pointer; font-weight:600; color:#2c3e50;">Required Kemp LoadMaster API Permissions</summary>
+                    <ul style="margin:8px 0 0 18px; padding:0; line-height:1.5;">
+                        <li><strong>API Access:</strong> Enabled (uses API v2 endpoint <code>/accessv2</code>).</li>
+                        <li><strong>Certificates:</strong> Read, upload, and delete certificates (<code>listcert</code>, <code>readcert</code>, <code>addcert</code>, <code>delcert</code>).</li>
+                        <li><strong>Virtual Services:</strong> Read and modify Virtual Services to update <code>CertFile</code> (<code>listvs</code>, <code>modvs</code>).</li>
+                    </ul>
+                </details>
             `;
         } else if (type === 'fortigate') {
             pwdLabel.innerText = 'API Key';
@@ -368,6 +412,15 @@
                     <label><input type="checkbox" name="config[roles][vpn_ssl]" value="1" checked> SSL-VPN Certificate</label><br>
                     <label><input type="checkbox" name="config[roles][web_ui]" value="1"> Admin WebUI Certificate</label>
                 </div>
+                <details style="margin-bottom:15px; background:#f8f9fa; padding:10px 12px; border-radius:4px; border:1px solid #e2e8f0; font-size:0.82rem; color:#334155;">
+                    <summary style="cursor:pointer; font-weight:600; color:#2c3e50;">Required FortiGate REST API Permissions</summary>
+                    <ul style="margin:8px 0 0 18px; padding:0; line-height:1.5;">
+                        <li><strong>Certificates (Read/Write):</strong> Import via <code>/api/v2/monitor/vpn-certificate/local/import</code> (<code>scope: global</code>) and read/delete via <code>/api/v2/cmdb/certificate/local/</code> (VDOM <code>root</code>).</li>
+                        <li><strong>SSL-VPN Settings (Read/Write):</strong> Required if <em>SSL-VPN Certificate</em> is enabled (<code>/api/v2/cmdb/vpn.ssl/settings/</code>).</li>
+                        <li><strong>System Global (Read/Write):</strong> Required if <em>Admin WebUI Certificate</em> is enabled (<code>/api/v2/cmdb/system/global/</code>).</li>
+                        <li><em>Note:</em> Global-scope certificate import typically requires a REST API admin profile with global/super_admin scope depending on FortiOS version.</li>
+                    </ul>
+                </details>
             `;
         } else if (type === 'paloalto') {
             pwdLabel.innerText = 'API Key';
@@ -379,6 +432,23 @@
                         Auto-discovers profiles & decryption rules referencing <code>auto_&lt;domain&gt;_*</code>. Specific profile names can be added optionally.
                     </small>
                 </div>
+                <details style="margin-bottom:15px; background:#f8f9fa; padding:10px 12px; border-radius:4px; border:1px solid #e2e8f0; font-size:0.82rem; color:#334155;">
+                    <summary style="cursor:pointer; font-weight:600; color:#2c3e50;">Required Palo Alto (PAN-OS) API Permissions</summary>
+                    <div style="margin-top:8px; line-height:1.5;">
+                        <strong>Admin Role Profile &rarr; XML API tab:</strong>
+                        <ul style="margin:4px 0 6px 18px; padding:0;">
+                            <li><strong>Configuration:</strong> Read/Write (certificates, SSL/TLS service profiles in <code>shared</code>/<code>vsys1</code>, decryption rules).</li>
+                            <li><strong>Import:</strong> Enabled (required for <code>type=import&amp;category=keypair</code>).</li>
+                            <li><strong>Operational Requests:</strong> Enabled (required to poll commit jobs via <code>&lt;show&gt;&lt;jobs&gt;&lt;id&gt;</code>).</li>
+                            <li><strong>Commit:</strong> Enabled (two commits run per deployment).</li>
+                        </ul>
+                        <strong>Web UI / Scope permissions:</strong>
+                        <ul style="margin:4px 0 0 18px; padding:0;">
+                            <li>Read/Write: <em>Device &rarr; Certificate Management &rarr; Certificates</em>, <em>SSL/TLS Service Profile</em>, and <em>Policies &rarr; Decryption</em>.</li>
+                            <li>Commit rights for Device/Network/Objects/Policies.</li>
+                        </ul>
+                    </div>
+                </details>
             `;
         }
         container.innerHTML = html;
@@ -397,6 +467,10 @@
                 document.getElementById('edit-domain-id').value = auto.domain_id;
                 document.getElementById('edit-type').value = auto.type;
                 document.getElementById('edit-hostname').value = auto.hostname;
+                document.getElementById('edit-password').value = '';
+                const warningBox = document.getElementById('edit-cert-check-warning');
+                warningBox.style.display = 'none';
+                warningBox.textContent = '';
                 
                 updateFormFields('edit');
                 

@@ -389,4 +389,71 @@ class FortigateService
         $data = $response->json();
         return $data['results'][0] ?? null;
     }
+
+    /**
+     * Non-destructively probe FortiGate REST API permissions required for certificate deployment.
+     * Note: Does not run import, PUT, or DELETE to avoid modifying device state.
+     */
+    public function checkPermissions(Automation $automation): array
+    {
+        $host = $automation->hostname;
+        $token = $automation->getDecryptedPassword();
+        $headers = ['Authorization' => "Bearer {$token}"];
+
+        $permissions = [
+            'certs_read' => [
+                'ok' => true,
+                'label' => 'Certificates: Read (cmdb/certificate/local)',
+                'message' => null,
+            ],
+            'vpn_ssl_read' => [
+                'ok' => null,
+                'label' => 'SSL-VPN Settings: Read (cmdb/vpn.ssl/settings)',
+                'message' => null,
+            ],
+            'web_ui_read' => [
+                'ok' => null,
+                'label' => 'System Global: Read (cmdb/system/global)',
+                'message' => null,
+            ],
+            'write' => [
+                'ok' => null,
+                'label' => 'Certificates & Settings: Write (import, PUT, DELETE)',
+                'message' => 'Not actively tested (avoids modifying certificates or settings).',
+            ],
+        ];
+
+        $readChecks = [
+            'vpn_ssl_read' => "https://{$host}/api/v2/cmdb/vpn.ssl/settings/?vdom=root",
+            'web_ui_read' => "https://{$host}/api/v2/cmdb/system/global/?vdom=root",
+        ];
+
+        foreach ($readChecks as $key => $url) {
+            try {
+                $resp = Http::withoutVerifying()
+                    ->timeout(10)
+                    ->withHeaders($headers)
+                    ->get($url);
+
+                if ($resp->successful()) {
+                    $permissions[$key]['ok'] = true;
+                } elseif (in_array($resp->status(), [401, 403], true)) {
+                    $data = $resp->json();
+                    $msg = $data['message'] ?? $data['error'] ?? "HTTP {$resp->status()} (insufficient permissions)";
+                    $permissions[$key]['ok'] = false;
+                    $permissions[$key]['message'] = is_string($msg) ? $msg : "HTTP {$resp->status()}";
+                } else {
+                    $data = $resp->json();
+                    $msg = $data['message'] ?? $data['error'] ?? "HTTP {$resp->status()}";
+                    $permissions[$key]['ok'] = null;
+                    $permissions[$key]['message'] = is_string($msg) ? $msg : "HTTP {$resp->status()}";
+                }
+            } catch (Exception $e) {
+                $permissions[$key]['ok'] = null;
+                $permissions[$key]['message'] = 'Could not verify: ' . $e->getMessage();
+            }
+        }
+
+        return $permissions;
+    }
 }

@@ -931,4 +931,212 @@ XML;
         $this->assertEquals($expectedDetails, $auditLog->metadata['details']);
         $this->assertEquals(['Minor cleanup warning'], $auditLog->metadata['warnings']);
     }
+
+    public function test_hostname_validation_rejects_credentials_and_urls()
+    {
+        $domain = Domain::create(['name' => 'valtest.nl']);
+
+        $this->postJson(route('automations.test'), [
+            'type' => 'paloalto',
+            'hostname' => 'user@denhelder.nl',
+            'password' => 'secret',
+        ])->assertStatus(422)->assertJsonValidationErrors(['hostname']);
+
+        $this->postJson(route('automations.check-cert'), [
+            'domain_id' => $domain->id,
+            'type' => 'paloalto',
+            'hostname' => 'https://example.com/path',
+            'password' => 'secret',
+        ])->assertStatus(422)->assertJsonValidationErrors(['hostname']);
+
+        $this->postJson(route('automations.store'), [
+            'domain_id' => $domain->id,
+            'type' => 'paloalto',
+            'hostname' => 'user@denhelder.nl',
+            'password' => 'secret',
+            'config' => ['profiles_string' => ''],
+        ])->assertStatus(422)->assertJsonValidationErrors(['hostname']);
+
+        // Valid host:port must still be accepted
+        $this->post(route('automations.store'), [
+            'domain_id' => $domain->id,
+            'type' => 'paloalto',
+            'hostname' => 'fw.test.local:8443',
+            'password' => 'secret',
+            'config' => ['profiles_string' => ''],
+        ])->assertRedirect(route('automations.index'));
+    }
+
+    public function test_palo_alto_deploy_surfaces_nested_result_msg_error()
+    {
+        $domain = Domain::create(['name' => 'panerr.nl']);
+        $cert = Certificate::create([
+            'domain_id' => $domain->id,
+            'status' => 'issued',
+            'request_type' => 'manual',
+            'certificate' => 'dummy-cert',
+            'private_key' => encrypt('dummy-key'),
+            'expiry_date' => now()->addDays(90),
+        ]);
+
+        $automation = Automation::create([
+            'domain_id' => $domain->id,
+            'type' => 'paloalto',
+            'hostname' => 'pa.err.local',
+            'password' => 'test-key',
+            'config' => ['profiles_string' => ''],
+        ]);
+
+        \Illuminate\Support\Facades\Http::fake([
+            'https://pa.err.local/*' => \Illuminate\Support\Facades\Http::response(
+                "<response status = 'error' code = '403'><result><msg>API Error: Type [import] not authorized for user role.</msg></result></response>",
+                200
+            ),
+        ]);
+
+        $this->expectException(\Exception::class);
+        $this->expectExceptionMessage('API Error: Type [import] not authorized for user role.');
+
+        app(\App\Services\PaloAltoService::class)->deploy($automation, $cert);
+    }
+
+    public function test_palo_alto_test_connection_flags_missing_import_and_op_permissions()
+    {
+        \Illuminate\Support\Facades\Http::fake(function ($request) {
+            $url = urldecode($request->url());
+
+            if (str_contains($url, 'type=config') && str_contains($url, '/config/shared/certificate')) {
+                return \Illuminate\Support\Facades\Http::response(
+                    '<response status="success"><result><certificate><entry name="c1"><common_name>a.nl</common_name><not_valid_after>Dec 31 2027</not_valid_after></entry></certificate></result></response>',
+                    200
+                );
+            }
+
+            if (str_contains($url, 'type=import')) {
+                return \Illuminate\Support\Facades\Http::response(
+                    "<response status = 'error' code = '403'><result><msg>API Error: Type [import] not authorized for user role.</msg></result></response>",
+                    403
+                );
+            }
+
+            if (str_contains($url, 'type=op')) {
+                return \Illuminate\Support\Facades\Http::response(
+                    "<response status = 'error' code = '403'><result><msg>API Error: Type [op] not authorized for user role.</msg></result></response>",
+                    403
+                );
+            }
+
+            return \Illuminate\Support\Facades\Http::response('<response status="success"/>', 200);
+        });
+
+        $response = $this->postJson(route('automations.test'), [
+            'type' => 'paloalto',
+            'hostname' => 'pa.perm.local',
+            'password' => 'test-key',
+        ]);
+
+        $response->assertStatus(200)
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('count', 1)
+            ->assertJsonPath('permissions.config.ok', true)
+            ->assertJsonPath('permissions.import.ok', false)
+            ->assertJsonPath('permissions.op.ok', false)
+            ->assertJsonPath('permissions.commit.ok', null);
+
+        $warnings = $response->json('warnings');
+        $this->assertCount(2, $warnings);
+        $this->assertStringContainsString('Import', $warnings[0]);
+        $this->assertStringContainsString('Operational Requests', $warnings[1]);
+    }
+
+    public function test_kemp_test_connection_flags_missing_permissions()
+    {
+        \Illuminate\Support\Facades\Http::fake(function ($request) {
+            $cmd = $request->data()['cmd'] ?? '';
+
+            if ($cmd === 'listcert') {
+                return \Illuminate\Support\Facades\Http::response([
+                    'status' => 'ok',
+                    'cert' => [['name' => 'cert_one']],
+                ], 200);
+            }
+
+            if ($cmd === 'listvs') {
+                return \Illuminate\Support\Facades\Http::response([
+                    'status' => 'fail',
+                    'error' => 'Not authorized for listvs',
+                ], 403);
+            }
+
+            if ($cmd === 'readcert') {
+                return \Illuminate\Support\Facades\Http::response([
+                    'status' => 'ok',
+                    'certificate' => '-----BEGIN CERTIFICATE-----...',
+                ], 200);
+            }
+
+            return \Illuminate\Support\Facades\Http::response(['status' => 'ok'], 200);
+        });
+
+        $response = $this->postJson(route('automations.test'), [
+            'type' => 'kemp',
+            'hostname' => 'kemp.perm.local',
+            'password' => 'test-key',
+        ]);
+
+        $response->assertStatus(200)
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('count', 1)
+            ->assertJsonPath('permissions.listcert.ok', true)
+            ->assertJsonPath('permissions.readcert.ok', true)
+            ->assertJsonPath('permissions.listvs.ok', false)
+            ->assertJsonPath('permissions.write.ok', null);
+
+        $this->assertCount(1, $response->json('warnings'));
+        $this->assertStringContainsString('listvs', $response->json('warnings')[0]);
+    }
+
+    public function test_fortigate_test_connection_flags_missing_permissions()
+    {
+        \Illuminate\Support\Facades\Http::fake(function ($request) {
+            $url = $request->url();
+
+            if (str_contains($url, 'cmdb/certificate/local')) {
+                return \Illuminate\Support\Facades\Http::response([
+                    'results' => [['name' => 'fg_cert_1']],
+                ], 200);
+            }
+
+            if (str_contains($url, 'cmdb/vpn.ssl/settings')) {
+                return \Illuminate\Support\Facades\Http::response([
+                    'results' => ['servercert' => 'fg_cert_1'],
+                ], 200);
+            }
+
+            if (str_contains($url, 'cmdb/system/global')) {
+                return \Illuminate\Support\Facades\Http::response([
+                    'message' => 'Permission denied',
+                ], 403);
+            }
+
+            return \Illuminate\Support\Facades\Http::response([], 200);
+        });
+
+        $response = $this->postJson(route('automations.test'), [
+            'type' => 'fortigate',
+            'hostname' => 'fg.perm.local:8443',
+            'password' => 'test-token',
+        ]);
+
+        $response->assertStatus(200)
+            ->assertJsonPath('success', true)
+            ->assertJsonPath('count', 1)
+            ->assertJsonPath('permissions.certs_read.ok', true)
+            ->assertJsonPath('permissions.vpn_ssl_read.ok', true)
+            ->assertJsonPath('permissions.web_ui_read.ok', false)
+            ->assertJsonPath('permissions.write.ok', null);
+
+        $this->assertCount(1, $response->json('warnings'));
+        $this->assertStringContainsString('System Global', $response->json('warnings')[0]);
+    }
 }

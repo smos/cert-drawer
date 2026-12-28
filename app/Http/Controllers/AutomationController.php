@@ -43,8 +43,10 @@ class AutomationController extends Controller
     {
         $validated = $request->validate([
             'type' => 'required|in:kemp,fortigate,paloalto',
-            'hostname' => 'required|string',
+            'hostname' => ['required', 'string', 'regex:/^[a-zA-Z0-9.\-:\[\]]+$/'],
             'password' => 'required|string', // This is the API Key/Password
+        ], [
+            'hostname.regex' => 'Hostname must be a valid hostname or IP address (optionally with :port), without protocol, path, or credentials.',
         ]);
 
         // Create a temporary Automation object for the service
@@ -57,32 +59,65 @@ class AutomationController extends Controller
 
         try {
             if ($validated['type'] === 'kemp') {
-                $certs = app(KempService::class)->listCerts($tempAuto);
+                $service = app(KempService::class);
+                $certs = $service->listCerts($tempAuto);
+                $permissions = $service->checkPermissions($tempAuto, $certs);
+                $missing = array_values(array_filter($permissions, fn($p) => ($p['ok'] ?? null) === false));
+
                 return response()->json([
                     'success' => true,
-                    'message' => 'Successfully connected to Kemp!',
+                    'message' => empty($missing)
+                        ? 'Successfully connected to Kemp!'
+                        : 'Connected to Kemp, but missing required API permissions.',
                     'count' => count($certs),
-                    'certs' => $certs
+                    'certs' => $certs,
+                    'permissions' => $permissions,
+                    'warnings' => array_map(
+                        fn($p) => $p['label'] . ($p['message'] ? ': ' . $p['message'] : ''),
+                        $missing
+                    ),
                 ]);
             }
 
             if ($validated['type'] === 'fortigate') {
-                $certs = app(FortigateService::class)->listCerts($tempAuto);
+                $service = app(FortigateService::class);
+                $certs = $service->listCerts($tempAuto);
+                $permissions = $service->checkPermissions($tempAuto);
+                $missing = array_values(array_filter($permissions, fn($p) => ($p['ok'] ?? null) === false));
+
                 return response()->json([
                     'success' => true,
-                    'message' => 'Successfully connected to Fortigate!',
+                    'message' => empty($missing)
+                        ? 'Successfully connected to Fortigate!'
+                        : 'Connected to Fortigate, but missing required API permissions.',
                     'count' => count($certs),
-                    'certs' => $certs
+                    'certs' => $certs,
+                    'permissions' => $permissions,
+                    'warnings' => array_map(
+                        fn($p) => $p['label'] . ($p['message'] ? ': ' . $p['message'] : ''),
+                        $missing
+                    ),
                 ]);
             }
 
             if ($validated['type'] === 'paloalto') {
-                $certs = app(PaloAltoService::class)->listCerts($tempAuto);
+                $service = app(PaloAltoService::class);
+                $certs = $service->listCerts($tempAuto);
+                $permissions = $service->checkPermissions($tempAuto);
+                $missing = array_values(array_filter($permissions, fn($p) => ($p['ok'] ?? null) === false));
+
                 return response()->json([
                     'success' => true,
-                    'message' => 'Successfully connected to Palo Alto!',
+                    'message' => empty($missing)
+                        ? 'Successfully connected to Palo Alto!'
+                        : 'Connected to Palo Alto, but missing required API permissions.',
                     'count' => count($certs),
-                    'certs' => $certs
+                    'certs' => $certs,
+                    'permissions' => $permissions,
+                    'warnings' => array_map(
+                        fn($p) => $p['label'] . ($p['message'] ? ': ' . $p['message'] : ''),
+                        $missing
+                    ),
                 ]);
             }
 
@@ -104,8 +139,10 @@ class AutomationController extends Controller
         $validated = $request->validate([
             'domain_id' => 'required|exists:domains,id',
             'type' => 'required|in:kemp,fortigate,paloalto',
-            'hostname' => 'required|string',
+            'hostname' => ['required', 'string', 'regex:/^[a-zA-Z0-9.\-:\[\]]+$/'],
             'password' => 'nullable|string',
+        ], [
+            'hostname.regex' => 'Hostname must be a valid hostname or IP address (optionally with :port), without protocol, path, or credentials.',
         ]);
 
         if (empty($validated['password'])) {
@@ -228,9 +265,11 @@ class AutomationController extends Controller
         $validated = $request->validate([
             'domain_id' => ['required', 'exists:domains,id'],
             'type' => ['required', 'in:kemp,fortigate,paloalto'],
-            'hostname' => ['required', 'string', 'max:255'],
+            'hostname' => ['required', 'string', 'max:255', 'regex:/^[a-zA-Z0-9.\-:\[\]]+$/'],
             'password' => ['required', 'string'],
             'config' => ['required', 'array'],
+        ], [
+            'hostname.regex' => 'Hostname must be a valid hostname or IP address (optionally with :port), without protocol, path, or credentials.',
         ]);
 
         $automation = Automation::create($validated);
@@ -266,9 +305,11 @@ class AutomationController extends Controller
         $validated = $request->validate([
             'domain_id' => ['required', 'exists:domains,id'],
             'type' => ['required', 'in:kemp,fortigate,paloalto'],
-            'hostname' => ['required', 'string', 'max:255'],
+            'hostname' => ['required', 'string', 'max:255', 'regex:/^[a-zA-Z0-9.\-:\[\]]+$/'],
             'password' => ['nullable', 'string'], // Password optional on update
             'config' => ['required', 'array'],
+        ], [
+            'hostname.regex' => 'Hostname must be a valid hostname or IP address (optionally with :port), without protocol, path, or credentials.',
         ]);
 
         if (empty($validated['password'])) {

@@ -72,7 +72,7 @@ class PaloAltoService
         // Check if XML response indicates success
         $xml = simplexml_load_string($response->body());
         if (!$xml || (string)$xml['status'] !== 'success') {
-            $msg = $xml ? (string)$xml->msg : "Unknown error";
+            $msg = $this->extractApiError($xml ?: null, "Unknown error");
             Log::error("Palo Alto API Error for {$certName}: " . $response->body());
             throw new Exception("Palo Alto API Error: " . $msg);
         }
@@ -192,7 +192,7 @@ class PaloAltoService
         $xml = simplexml_load_string($response->body());
         if (!$xml || (string)$xml['status'] !== 'success') {
             $code = (string)($xml['code'] ?? 'unknown');
-            $msg = (string)($xml->msg->line ?? $xml->msg ?? "Unknown error");
+            $msg = $this->extractApiError($xml ?: null, "Unknown error");
             $mappedMsg = $errorCodes[$code] ?? $msg;
             
             Log::error("Palo Alto Commit API Error: " . $response->body());
@@ -414,7 +414,7 @@ class PaloAltoService
             } else {
                 $xml = simplexml_load_string($response->body());
                 if (!$xml || (string)$xml['status'] !== 'success') {
-                    $msg = "{$pName} (" . ($xml ? (string)$xml->msg : "XML Error") . ")";
+                    $msg = "{$pName} (" . $this->extractApiError($xml ?: null, "XML Error") . ")";
                     Log::error("Palo Alto Profile Update API Error: {$msg}");
                     $errors[] = $msg;
                 } else {
@@ -463,7 +463,7 @@ class PaloAltoService
 
         $xml = simplexml_load_string($response->body());
         if (!$xml || (string)$xml['status'] !== 'success') {
-            throw new Exception("Failed to fetch decryption rules: " . ($xml ? (string)$xml->msg : "XML Error"));
+            throw new Exception("Failed to fetch decryption rules: " . $this->extractApiError($xml ?: null, "XML Error"));
         }
 
         if (!isset($xml->result->rules->entry)) {
@@ -585,7 +585,7 @@ class PaloAltoService
         } else {
             $xml = simplexml_load_string($response->body());
             if (!$xml || (string)$xml['status'] !== 'success') {
-                $msg = "Rule '{$ruleName}' (" . ($xml ? (string)$xml->msg : "XML Error") . ")";
+                $msg = "Rule '{$ruleName}' (" . $this->extractApiError($xml ?: null, "XML Error") . ")";
                 Log::error("Palo Alto Rule Update API Error: {$msg}");
                 $errors[] = $msg;
             }
@@ -699,7 +699,7 @@ class PaloAltoService
                         if ($xml && (string)$xml['status'] === 'success') {
                             $deleted++;
                         } else {
-                            $msg = $xml ? (string)$xml->msg : "Unknown API error";
+                            $msg = $this->extractApiError($xml ?: null, "Unknown API error");
                             Log::error("Failed to delete Palo Alto certificate {$name}: " . $msg);
                         }
                     } else {
@@ -953,7 +953,7 @@ class PaloAltoService
 
         $xml = simplexml_load_string($response->body());
         if (!$xml || (string)$xml['status'] !== 'success') {
-            throw new Exception("Palo Alto API Error: " . ($xml ? (string)$xml->msg : "Invalid XML"));
+            throw new Exception("Palo Alto API Error: " . $this->extractApiError($xml ?: null, "Invalid XML"));
         }
 
         $certs = [];
@@ -1021,5 +1021,126 @@ class PaloAltoService
         }
 
         return $data;
+    }
+
+    /**
+     * Non-destructively probe XML API permissions required for certificate deployment.
+     * Note: Does not trigger type=commit or config writes to avoid modifying device state.
+     */
+    public function checkPermissions(Automation $automation): array
+    {
+        $host = $automation->hostname;
+        $key = $automation->getDecryptedPassword();
+        $headers = ['X-PAN-KEY' => $key];
+
+        $permissions = [
+            'config' => [
+                'ok' => true,
+                'label' => 'XML API: Configuration (Read)',
+                'message' => null,
+            ],
+            'import' => [
+                'ok' => null,
+                'label' => 'XML API: Import',
+                'message' => null,
+            ],
+            'op' => [
+                'ok' => null,
+                'label' => 'XML API: Operational Requests',
+                'message' => null,
+            ],
+            'commit' => [
+                'ok' => null,
+                'label' => 'XML API: Commit',
+                'message' => 'Not actively tested (avoids committing changes).',
+            ],
+        ];
+
+        // 1. Probe type=import without file or parameters (non-destructive; PAN-OS checks RBAC first)
+        try {
+            $importResp = Http::withoutVerifying()
+                ->timeout(10)
+                ->withHeaders($headers)
+                ->post("https://{$host}/api/?type=import");
+
+            $importXml = @simplexml_load_string($importResp->body());
+            $importMsg = $this->extractApiError($importXml ?: null, "HTTP {$importResp->status()}");
+            $importCode = $importXml ? (string)$importXml['code'] : '';
+
+            if ($importResp->status() === 403 || $importCode === '403' || str_contains(strtolower($importMsg), 'not authorized')) {
+                $permissions['import']['ok'] = false;
+                $permissions['import']['message'] = $importMsg;
+            } else {
+                $permissions['import']['ok'] = true;
+            }
+        } catch (Exception $e) {
+            $permissions['import']['ok'] = null;
+            $permissions['import']['message'] = 'Could not verify: ' . $e->getMessage();
+        }
+
+        // 2. Probe type=op with a read-only jobs query (needed to poll commit status)
+        try {
+            $opUrl = "https://{$host}/api/?type=op&cmd=" . urlencode('<show><jobs><all></all></jobs></show>');
+            $opResp = Http::withoutVerifying()
+                ->timeout(10)
+                ->withHeaders($headers)
+                ->get($opUrl);
+
+            $opXml = @simplexml_load_string($opResp->body());
+            $opCode = $opXml ? (string)$opXml['code'] : '';
+            $opStatus = $opXml ? (string)$opXml['status'] : '';
+
+            if ($opResp->status() === 403 || $opCode === '403') {
+                $permissions['op']['ok'] = false;
+                $permissions['op']['message'] = $this->extractApiError($opXml ?: null, 'Not authorized for user role.');
+            } elseif ($opResp->successful() && $opStatus === 'success') {
+                $permissions['op']['ok'] = true;
+            } else {
+                $opMsg = $this->extractApiError($opXml ?: null, "HTTP {$opResp->status()}");
+                if (str_contains(strtolower($opMsg), 'not authorized')) {
+                    $permissions['op']['ok'] = false;
+                    $permissions['op']['message'] = $opMsg;
+                } else {
+                    $permissions['op']['ok'] = null;
+                    $permissions['op']['message'] = $opMsg;
+                }
+            }
+        } catch (Exception $e) {
+            $permissions['op']['ok'] = null;
+            $permissions['op']['message'] = 'Could not verify: ' . $e->getMessage();
+        }
+
+        return $permissions;
+    }
+
+    /**
+     * Extract an error message from a PAN-OS XML API response.
+     * PAN-OS returns errors under <result><msg> or <msg>, sometimes with nested <line> elements.
+     */
+    protected function extractApiError(?\SimpleXMLElement $xml, string $fallback = 'Unknown error'): string
+    {
+        if (!$xml) {
+            return $fallback;
+        }
+
+        $candidates = [
+            $xml->result->msg->line ?? null,
+            $xml->result->msg ?? null,
+            $xml->msg->line ?? null,
+            $xml->msg ?? null,
+        ];
+
+        foreach ($candidates as $node) {
+            if ($node === null) {
+                continue;
+            }
+            $text = trim((string)$node);
+            if ($text !== '') {
+                return $text;
+            }
+        }
+
+        $code = trim((string)($xml['code'] ?? ''));
+        return $code !== '' ? "Error code {$code}" : $fallback;
     }
 }
