@@ -53,23 +53,36 @@ class FortigateService
                 'password' => $pfxPassword,
             ]);
 
+        $result = [
+            'cert_name' => $certName,
+            'certificate_id' => $certificate->id,
+            'already_existed' => false,
+            'warnings' => [],
+            'details' => [
+                'roles_updated' => [],
+            ],
+        ];
+
         if (!$response->successful()) {
             $errorData = $response->json();
             // Error -328 usually means the certificate content already exists on the device
             if (($errorData['error'] ?? 0) === -328) {
                 Log::info("Certificate content already exists on Fortigate. Finding existing certificate name...");
-                
+                $result['already_existed'] = true;
+
                 // Try to find the name of the certificate that already exists
                 $existingName = $this->findExistingCertName($automation, $certificate);
                 if ($existingName) {
                     Log::info("Found existing certificate '{$existingName}' matching local certificate. Updating references...");
-                    $this->updateReferences($automation, $certificate, $existingName);
-                    return true;
+                    $result['cert_name'] = $existingName;
+                    $result['details']['roles_updated'] = $this->updateReferences($automation, $certificate, $existingName);
+                    return $result;
                 } else {
                     // Fallback to predicted name if we can't find it, maybe it matches by name already
                     Log::warning("Could not find certificate by content, but Fortigate says it exists. Trying references with {$certName}");
-                    $this->updateReferences($automation, $certificate, $certName);
-                    return true;
+                    $result['warnings'][] = "Certificate content already existed on Fortigate, but matching name could not be resolved; used '{$certName}'.";
+                    $result['details']['roles_updated'] = $this->updateReferences($automation, $certificate, $certName);
+                    return $result;
                 }
             } else {
                 Log::error("Fortigate Import Failed for {$certName}: " . $response->body());
@@ -80,9 +93,9 @@ class FortigateService
         Log::info("Successfully imported cert {$certName} on Fortigate at {$host}");
 
         // Update references
-        $this->updateReferences($automation, $certificate, $certName);
+        $result['details']['roles_updated'] = $this->updateReferences($automation, $certificate, $certName);
 
-        return true;
+        return $result;
     }
 
     /**
@@ -115,15 +128,17 @@ class FortigateService
     /**
      * Update all references from old certificates of this domain to the new one.
      */
-    protected function updateReferences(Automation $automation, Certificate $certificate, string $newCertName)
+    protected function updateReferences(Automation $automation, Certificate $certificate, string $newCertName): array
     {
         $roles = $automation->config['roles'] ?? [];
+        $updated = [];
         $errors = [];
 
         // 1. Update SSL VPN if role is enabled
         if (!empty($roles['vpn_ssl'])) {
             try {
                 $this->updateSslVpnReference($automation, $newCertName);
+                $updated['vpn_ssl'] = $newCertName;
             } catch (Exception $e) {
                 $errors[] = "SSL VPN: " . $e->getMessage();
             }
@@ -133,6 +148,7 @@ class FortigateService
         if (!empty($roles['web_ui'])) {
             try {
                 $this->updateAdminGuiReference($automation, $newCertName);
+                $updated['web_ui'] = $newCertName;
             } catch (Exception $e) {
                 $errors[] = "Admin GUI: " . $e->getMessage();
             }
@@ -141,6 +157,8 @@ class FortigateService
         if (!empty($errors)) {
             throw new Exception("Certificate imported, but failed to update some references: " . implode('; ', $errors));
         }
+
+        return $updated;
     }
 
     /**

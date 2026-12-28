@@ -111,27 +111,36 @@ class RenewAcmeCertificates extends Command
 
                     $this->comment("  Triggering {$automation->type} automation for {$automation->hostname}...");
                     try {
+                        $result = null;
                         if ($automation->type === 'kemp') {
-                            app(KempService::class)->deploy($automation, $newCert);
+                            $result = app(KempService::class)->deploy($automation, $newCert);
                         } elseif ($automation->type === 'fortigate') {
-                            app(FortigateService::class)->deploy($automation, $newCert);
+                            $result = app(FortigateService::class)->deploy($automation, $newCert);
                         } elseif ($automation->type === 'paloalto') {
-                            app(PaloAltoService::class)->deploy($automation, $newCert);
+                            $result = app(PaloAltoService::class)->deploy($automation, $newCert);
                         }
                         
-                        $warnings = session('automation_warnings', []);
+                        $warnings = is_array($result) ? ($result['warnings'] ?? []) : [];
                         $msg = 'Auto-renewal deployment successful';
                         if (!empty($warnings)) {
                             $msg .= ' (with warnings: ' . implode('; ', $warnings) . ')';
                         }
 
+                        $details = is_array($result) ? $result : null;
+
                         $automation->logs()->create([
                             'status' => 'success',
                             'message' => $msg,
-                            'details' => !empty($warnings) ? ['warnings' => $warnings] : null
+                            'details' => $details
                         ]);
 
-                        AuditLog::log('automation_auto_run_success', "Auto-triggered {$automation->type} deployment for: {$automation->domain->name}");
+                        AuditLog::log('automation_auto_run_success', "Auto-triggered {$automation->type} deployment for: {$automation->domain->name}", [
+                            'automation_id' => $automation->id,
+                            'certificate_id' => $newCert->id,
+                            'hostname' => $automation->hostname,
+                            'warnings' => $warnings,
+                            'details' => $details
+                        ]);
 
                         // Trigger Automation Success Webhook
                         try {
@@ -148,7 +157,11 @@ class RenewAcmeCertificates extends Command
                             'details' => ['error' => $ae->getMessage()]
                         ]);
 
-                        AuditLog::log('automation_auto_run_failed', "Auto-triggered {$automation->type} deployment FAILED for: {$automation->domain->name}. Error: " . $ae->getMessage());
+                        AuditLog::log('automation_auto_run_failed', "Auto-triggered {$automation->type} deployment FAILED for: {$automation->domain->name}. Error: " . $ae->getMessage(), [
+                            'automation_id' => $automation->id,
+                            'certificate_id' => $newCert->id,
+                            'error' => $ae->getMessage()
+                        ]);
 
                         // Send Automation Failure Email
                         $autoRecipientsString = Setting::where('key', 'automation_mail_recipients')->value('value') ?? '';

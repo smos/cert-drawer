@@ -82,27 +82,39 @@ class KempService
 
         Log::info("Successfully uploaded cert {$certName} to Kemp at {$hostname} (Replace: " . ($exists ? 'Yes' : 'No') . ")");
 
+        $result = [
+            'cert_name' => $certName,
+            'certificate_id' => $certificate->id,
+            'replaced' => $exists,
+            'warnings' => [],
+            'details' => [
+                'virtual_services' => [],
+                'cleaned_up_certs' => 0,
+            ],
+        ];
+
         $errors = [];
 
         // 4. Update Virtual Services referencing the certificate naming convention
         try {
-            $this->updateVirtualServices($automation, $certName, $certificate->domain->name);
+            $result['details']['virtual_services'] = $this->updateVirtualServices($automation, $certName, $certificate->domain->name);
         } catch (Exception $e) {
             $errors[] = "Virtual Services: " . $e->getMessage();
         }
 
         // 5. Cleanup expired old certificates (only if expired, unbound, and not the active certificate)
         try {
-            $this->cleanupExpiredCerts($automation, $certificate->domain->name, $certName);
+            $result['details']['cleaned_up_certs'] = $this->cleanupExpiredCerts($automation, $certificate->domain->name, $certName);
         } catch (Exception $e) {
             Log::warning("Kemp Expired Certificate Cleanup failed: " . $e->getMessage());
+            $result['warnings'][] = "Cleanup failed: " . $e->getMessage();
         }
 
         if (!empty($errors)) {
             throw new Exception("Certificate uploaded as '{$certName}', but failed to apply some changes: " . implode('; ', $errors));
         }
 
-        return true;
+        return $result;
     }
 
     /**

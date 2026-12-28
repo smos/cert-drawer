@@ -428,42 +428,112 @@
             .then(res => res.json())
             .then(data => {
                 const logs = data.logs;
-                let html = '<table style="width:100%; border-collapse: collapse;">';
-                html += '<tr style="background:#eee;"><th style="padding:10px;">Date</th><th style="padding:10px;">Status</th><th style="padding:10px;">Message / Details</th></tr>';
-                
+                const container = document.getElementById('logs-content');
+                container.innerHTML = '';
+
+                const table = document.createElement('table');
+                table.style.width = '100%';
+                table.style.borderCollapse = 'collapse';
+
+                const headerRow = document.createElement('tr');
+                headerRow.style.background = '#eee';
+                ['Date', 'Status', 'Message / Details'].forEach(label => {
+                    const th = document.createElement('th');
+                    th.style.padding = '10px';
+                    th.style.textAlign = 'left';
+                    th.textContent = label;
+                    headerRow.appendChild(th);
+                });
+                table.appendChild(headerRow);
+
                 logs.forEach(log => {
                     let color = '#27ae60';
                     if (log.status === 'failure' || log.status === 'error') color = '#c0392b';
                     if (log.status === 'warning') color = '#f39c12';
 
-                    let detailsHtml = '';
-                    if (log.details) {
-                        detailsHtml = `<div style="font-size:0.75rem; color:#666; margin-top:5px; background:#f9f9f9; padding:5px; border:1px solid #eee; border-radius:3px;">`;
+                    const tr = document.createElement('tr');
+                    tr.style.borderBottom = '1px solid #ddd';
+
+                    const dateTd = document.createElement('td');
+                    dateTd.style.padding = '10px';
+                    dateTd.style.whiteSpace = 'nowrap';
+                    dateTd.style.verticalAlign = 'top';
+                    dateTd.textContent = new Date(log.created_at).toLocaleString();
+                    tr.appendChild(dateTd);
+
+                    const statusTd = document.createElement('td');
+                    statusTd.style.padding = '10px';
+                    statusTd.style.verticalAlign = 'top';
+                    const badge = document.createElement('span');
+                    badge.className = 'tag';
+                    badge.style.background = color;
+                    badge.style.color = 'white';
+                    badge.textContent = log.status;
+                    statusTd.appendChild(badge);
+                    tr.appendChild(statusTd);
+
+                    const msgTd = document.createElement('td');
+                    msgTd.style.padding = '10px';
+                    const msgEl = document.createElement('strong');
+                    msgEl.textContent = log.message;
+                    msgTd.appendChild(msgEl);
+
+                    const hasDetails = log.details !== null && log.details !== undefined &&
+                        (typeof log.details !== 'object' || Object.keys(log.details).length > 0);
+
+                    if (hasDetails) {
                         if (log.details.error) {
-                            detailsHtml += `<strong style="color:#c0392b;">Error:</strong> ${log.details.error}`;
-                        } else if (log.details.warnings) {
-                            detailsHtml += `<strong>Warnings:</strong> ${log.details.warnings.join('; ')}`;
-                        } else {
-                            // Pre-wrap for raw details
-                            detailsHtml += `<div style="white-space:pre-wrap; font-family:monospace;">${JSON.stringify(log.details, null, 2)}</div>`;
+                            const errDiv = document.createElement('div');
+                            errDiv.style.cssText = 'font-size:0.75rem; color:#c0392b; margin-top:5px;';
+                            const errLabel = document.createElement('strong');
+                            errLabel.textContent = 'Error: ';
+                            errDiv.appendChild(errLabel);
+                            errDiv.appendChild(document.createTextNode(String(log.details.error)));
+                            msgTd.appendChild(errDiv);
                         }
-                        detailsHtml += `</div>`;
+
+                        if (Array.isArray(log.details.warnings) && log.details.warnings.length > 0) {
+                            const warnDiv = document.createElement('div');
+                            warnDiv.style.cssText = 'font-size:0.75rem; color:#856404; margin-top:5px;';
+                            const warnLabel = document.createElement('strong');
+                            warnLabel.textContent = 'Warnings: ';
+                            warnDiv.appendChild(warnLabel);
+                            warnDiv.appendChild(document.createTextNode(log.details.warnings.join('; ')));
+                            msgTd.appendChild(warnDiv);
+                        }
+
+                        const detailsEl = document.createElement('details');
+                        detailsEl.style.cssText = 'margin-top:5px; font-size:0.8rem; color:#666;';
+
+                        const summaryEl = document.createElement('summary');
+                        summaryEl.style.cssText = 'cursor:pointer; color:#3498db;';
+                        summaryEl.textContent = 'Details';
+                        detailsEl.appendChild(summaryEl);
+
+                        const preEl = document.createElement('pre');
+                        preEl.style.cssText = 'margin-top:5px; padding:6px; background:#f8f9fa; border:1px solid #eee; border-radius:4px; font-size:0.75rem; overflow-x:auto; white-space:pre-wrap; user-select:text;';
+                        preEl.textContent = JSON.stringify(log.details, null, 2);
+                        detailsEl.appendChild(preEl);
+
+                        msgTd.appendChild(detailsEl);
                     }
 
-                    html += `<tr style="border-bottom:1px solid #ddd;">
-                        <td style="padding:10px; white-space:nowrap;">${new Date(log.created_at).toLocaleString()}</td>
-                        <td style="padding:10px;"><span class="tag" style="background:${color}; color:white;">${log.status}</span></td>
-                        <td style="padding:10px;">
-                            <strong>${log.message}</strong>
-                            ${detailsHtml}
-                        </td>
-                    </tr>`;
+                    tr.appendChild(msgTd);
+                    table.appendChild(tr);
                 });
-                
-                if (logs.length === 0) html += '<tr><td colspan="3" style="padding:20px; text-align:center;">No logs yet.</td></tr>';
-                html += '</table>';
-                
-                document.getElementById('logs-content').innerHTML = html;
+
+                if (logs.length === 0) {
+                    const emptyRow = document.createElement('tr');
+                    const emptyTd = document.createElement('td');
+                    emptyTd.colSpan = 3;
+                    emptyTd.style.padding = '20px';
+                    emptyTd.style.textAlign = 'center';
+                    emptyTd.textContent = 'No logs yet.';
+                    emptyRow.appendChild(emptyTd);
+                    table.appendChild(emptyRow);
+                }
+
+                container.appendChild(table);
                 document.getElementById('logs-modal').style.display = 'block';
             });
     }

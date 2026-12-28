@@ -53,6 +53,7 @@ class AutomationCleanup extends Command
                     $automation->logs()->create([
                         'status' => 'success',
                         'message' => "Automated cleanup removed {$deleted} certificate(s).",
+                        'details' => ['deleted_count' => $deleted],
                     ]);
                 }
 

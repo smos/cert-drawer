@@ -234,7 +234,14 @@ LH6wYZxlExtMsrnyDq/FOpGCtOjCnCHxwJY8AY8P/IRAFkBqiEk7
         $service = app(KempService::class);
         $result = $service->deploy($automation, $newCert);
 
-        $this->assertTrue($result);
+        $this->assertIsArray($result);
+        $this->assertEquals($newCertName, $result['cert_name']);
+        $this->assertEquals($newCert->id, $result['certificate_id']);
+        $this->assertFalse($result['replaced']);
+        $this->assertEmpty($result['warnings']);
+        $this->assertCount(1, $result['details']['virtual_services']);
+        $this->assertEquals(101, $result['details']['virtual_services'][0]['index']);
+        $this->assertEquals($newCertName, $result['details']['virtual_services'][0]['new_cert']);
 
         // Verify addcert was called with new versioned name
         \Illuminate\Support\Facades\Http::assertSent(function ($request) use ($newCertName) {
@@ -684,7 +691,16 @@ XML;
         $this->assertFalse($status['details']['profiles']['VSYS1-Portal-Profile']['up_to_date']);
 
         // 2. Deploy: auto-discovers and replaces both profiles
-        $service->deploy($automation, $newCert);
+        $result = $service->deploy($automation, $newCert);
+
+        $this->assertIsArray($result);
+        $this->assertEquals($newCertName, $result['cert_name']);
+        $this->assertCount(2, $result['details']['commit_jobs']);
+        $this->assertCount(2, $result['details']['profiles_updated']);
+        $updatedNames = array_column($result['details']['profiles_updated'], 'name');
+        $this->assertContains('Shared-VPN-Profile', $updatedNames);
+        $this->assertContains('VSYS1-Portal-Profile', $updatedNames);
+        $this->assertNotContains('Unrelated-Profile', $updatedNames);
 
         // Assert Shared-VPN-Profile was updated to new cert
         \Illuminate\Support\Facades\Http::assertSent(function ($request) use ($newCertName) {
@@ -803,5 +819,116 @@ XML;
             return str_contains($decodedUrl, 'action=delete') &&
                    str_contains($decodedUrl, "entry[@name='{$expiredCertName}']");
         });
+    }
+
+    public function test_fortigate_deploy_returns_structured_details_and_handles_existing_cert()
+    {
+        $domain = Domain::create(['name' => 'fgtest.nl']);
+        $res = openssl_pkey_new(['private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA]);
+        openssl_pkey_export($res, $pkey);
+
+        $cert = Certificate::create([
+            'domain_id' => $domain->id,
+            'status' => 'issued',
+            'request_type' => 'manual',
+            'certificate' => 'dummy-cert',
+            'private_key' => encrypt($pkey),
+            'serial_number' => 'aa:bb:cc',
+            'expiry_date' => now()->addDays(90),
+        ]);
+        $certName = "auto_fgtest_nl_{$cert->id}";
+
+        $automation = Automation::create([
+            'domain_id' => $domain->id,
+            'type' => 'fortigate',
+            'hostname' => 'fg.test.local',
+            'password' => 'test-token',
+            'config' => [
+                'port' => 443,
+                'roles' => ['vpn_ssl' => true, 'web_ui' => true],
+            ],
+        ]);
+
+        // Mock PFX generation so dummy cert doesn't fail openssl_pkcs12_export
+        $certServiceMock = Mockery::mock(\App\Services\CertificateService::class);
+        $certServiceMock->shouldReceive('generatePfx')->andReturn('fake-pfx');
+        $this->app->instance(\App\Services\CertificateService::class, $certServiceMock);
+
+        \Illuminate\Support\Facades\Http::fake(function ($request) {
+            $url = $request->url();
+            if (str_contains($url, '/local/import')) {
+                return \Illuminate\Support\Facades\Http::response(['error' => -328, 'message' => 'exists'], 500);
+            }
+            if (str_contains($url, '/cmdb/certificate/local/')) {
+                return \Illuminate\Support\Facades\Http::response([
+                    'results' => [['name' => 'existing_fg_cert', 'serial' => 'aa:bb:cc']],
+                ], 200);
+            }
+            return \Illuminate\Support\Facades\Http::response(['status' => 'success'], 200);
+        });
+
+        $service = app(\App\Services\FortigateService::class);
+        $result = $service->deploy($automation, $cert);
+
+        $this->assertIsArray($result);
+        $this->assertTrue($result['already_existed']);
+        $this->assertEquals('existing_fg_cert', $result['cert_name']);
+        $this->assertEquals($cert->id, $result['certificate_id']);
+        $this->assertEquals([
+            'vpn_ssl' => 'existing_fg_cert',
+            'web_ui' => 'existing_fg_cert',
+        ], $result['details']['roles_updated']);
+    }
+
+    public function test_manual_run_persists_deploy_details_in_automation_and_audit_logs()
+    {
+        $domain = Domain::create(['name' => 'runlog.nl']);
+        $cert = Certificate::create([
+            'domain_id' => $domain->id,
+            'status' => 'issued',
+            'request_type' => 'manual',
+            'certificate' => 'dummy-cert',
+            'private_key' => encrypt('dummy-key'),
+            'expiry_date' => now()->addDays(90),
+        ]);
+
+        $automation = Automation::create([
+            'domain_id' => $domain->id,
+            'type' => 'kemp',
+            'hostname' => 'kemp.runlog.local',
+            'password' => 'test-key',
+            'config' => ['mode' => 'auto_discovery'],
+        ]);
+
+        $expectedDetails = [
+            'cert_name' => "auto_runlog_nl_{$cert->id}",
+            'certificate_id' => $cert->id,
+            'replaced' => true,
+            'warnings' => ['Minor cleanup warning'],
+            'details' => [
+                'virtual_services' => [
+                    ['index' => 7, 'name' => 'HTTPS', 'previous_cert' => 'auto_runlog_nl_1', 'new_cert' => "auto_runlog_nl_{$cert->id}"],
+                ],
+                'cleaned_up_certs' => 1,
+            ],
+        ];
+
+        $kempMock = Mockery::mock(KempService::class);
+        $kempMock->shouldReceive('deploy')->once()->andReturn($expectedDetails);
+        $this->app->instance(KempService::class, $kempMock);
+
+        $response = app(\App\Http\Controllers\AutomationController::class)->run($automation);
+        $this->assertTrue($response->isRedirection());
+
+        $autoLog = $automation->logs()->latest()->first();
+        $this->assertNotNull($autoLog);
+        $this->assertEquals('success', $autoLog->status);
+        $this->assertStringContainsString('Minor cleanup warning', $autoLog->message);
+        $this->assertEquals($expectedDetails, $autoLog->details);
+
+        $auditLog = \App\Models\AuditLog::where('action', 'automation_run')->latest()->first();
+        $this->assertNotNull($auditLog);
+        $this->assertEquals($expectedDetails, $auditLog->metadata['details']);
+        $this->assertEquals(['Minor cleanup warning'], $auditLog->metadata['warnings']);
     }
 }

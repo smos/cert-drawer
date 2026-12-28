@@ -79,12 +79,28 @@ class PaloAltoService
 
         Log::info("Successfully imported keypair {$certName} on Palo Alto at {$host}. Committing certificate to store...");
 
+        $result = [
+            'cert_name' => $certName,
+            'certificate_id' => $certificate->id,
+            'warnings' => [],
+            'details' => [
+                'commit_jobs' => [],
+                'profiles_updated' => [],
+                'decryption_rules_updated' => [],
+                'cleaned_up_certs' => 0,
+            ],
+        ];
+
         // ========================================================
         // PIECE 1: Commit the new certificate into the store
         // ========================================================
         // Committing the certificate first ensures that it is permanently registered
         // in the PAN-OS active config before we link it to any profiles or policies.
-        $this->commit($automation);
+        $commit1 = $this->commit($automation);
+        $result['details']['commit_jobs'][] = $commit1;
+        if (!empty($commit1['warnings'])) {
+            $result['warnings'] = array_merge($result['warnings'], $commit1['warnings']);
+        }
         Log::info("Certificate {$certName} committed successfully to Palo Alto configuration store.");
 
         // ========================================================
@@ -94,29 +110,34 @@ class PaloAltoService
 
         // 1. Auto-detect & Update SSL/TLS Service Profiles
         try {
-            $this->updateProfileReferences($automation, $certName, $certificate->domain->name);
+            $result['details']['profiles_updated'] = $this->updateProfileReferences($automation, $certName, $certificate->domain->name);
         } catch (Exception $e) {
             $errors[] = "Profiles: " . $e->getMessage();
         }
 
         // 2. Auto-detect & Update Decryption Rules
         try {
-            $this->updateDecryptionRules($automation, $certName, $certificate->domain->name);
+            $result['details']['decryption_rules_updated'] = $this->updateDecryptionRules($automation, $certName, $certificate->domain->name);
         } catch (Exception $e) {
             $errors[] = "Decryption Rules: " . $e->getMessage();
         }
 
         // 3. Cleanup old/expired certificates for this domain (skip commit here, final commit below)
         try {
-            $this->cleanupExpiredCerts($automation, $certificate->domain->name, $certName, false);
+            $result['details']['cleaned_up_certs'] = $this->cleanupExpiredCerts($automation, $certificate->domain->name, $certName, false);
         } catch (Exception $e) {
             // Cleanup failure is a warning, not a critical error
             Log::warning("Palo Alto Cleanup failed: " . $e->getMessage());
+            $result['warnings'][] = "Cleanup failed: " . $e->getMessage();
         }
 
         // 4. Piece 2 Final Commit
         try {
-            $this->commit($automation);
+            $commit2 = $this->commit($automation);
+            $result['details']['commit_jobs'][] = $commit2;
+            if (!empty($commit2['warnings'])) {
+                $result['warnings'] = array_merge($result['warnings'], $commit2['warnings']);
+            }
             Log::info("Final commit completed successfully on Palo Alto for {$certName}.");
         } catch (Exception $e) {
             $errors[] = $e->getMessage();
@@ -126,7 +147,7 @@ class PaloAltoService
             throw new Exception("Certificate imported, but failed to apply some changes: " . implode('; ', $errors));
         }
 
-        return true;
+        return $result;
     }
 
     /**
@@ -181,7 +202,7 @@ class PaloAltoService
         $jobId = (string)($xml->result->job ?? '');
         if (!$jobId) {
             Log::info("Successfully triggered commit on Palo Alto at {$host} (No Job ID)");
-            return true;
+            return ['job_id' => null, 'status' => 'submitted', 'warnings' => []];
         }
 
         Log::info("Palo Alto Commit Job #{$jobId} enqueued. Polling for results...");
@@ -222,17 +243,20 @@ class PaloAltoService
 
                         if (!empty($warnings)) {
                             Log::warning("Palo Alto Commit Job #{$jobId} succeeded with warnings: " . implode('; ', $warnings));
-                            session()->flash('automation_warnings', $warnings);
                         }
                         
-                        return true;
+                        return ['job_id' => $jobId, 'status' => 'ok', 'warnings' => $warnings];
                     }
                 }
             }
         }
 
         Log::info("Palo Alto Commit Job #{$jobId} is still running after 60s. Continuing...");
-        return true;
+        return [
+            'job_id' => $jobId,
+            'status' => 'running',
+            'warnings' => ["Commit job #{$jobId} is still running after 60s."],
+        ];
     }
 
     /**
@@ -307,11 +331,12 @@ class PaloAltoService
      * Update SSL/TLS Service Profiles to use the new certificate.
      * Auto-detects profiles referencing auto_<domain>_* as well as any explicit profiles.
      */
-    protected function updateProfileReferences(Automation $automation, string $newCertName, string $domainName)
+    protected function updateProfileReferences(Automation $automation, string $newCertName, string $domainName): array
     {
         $host = $automation->hostname;
         $key = $automation->getDecryptedPassword();
         $errors = [];
+        $updated = [];
 
         $safeName = str_replace(['*', '.'], ['wildcard', '_'], $domainName);
         $oldCertPrefix = "auto_{$safeName}_";
@@ -344,7 +369,16 @@ class PaloAltoService
                     Log::info("Updating Palo Alto SSL/TLS Profile '{$pName}' ({$profile['location']}) to use '{$newCertName}' (was '{$currentCert}')");
                     $certXPath = $profile['cert_xpath'];
                     $setUrl = "https://{$host}/api/?type=config&action=set&xpath=" . urlencode($certXPath) . "&element=" . urlencode("<certificate>{$newCertName}</certificate>");
+                    $prevErrorCount = count($errors);
                     $this->executeSet($setUrl, $key, $pName, $errors);
+                    if (count($errors) === $prevErrorCount) {
+                        $updated[] = [
+                            'name' => $pName,
+                            'location' => $profile['location'],
+                            'previous_cert' => $currentCert,
+                            'new_cert' => $newCertName,
+                        ];
+                    }
                 } else {
                     Log::info("Palo Alto SSL/TLS Profile '{$pName}' ({$profile['location']}) already uses '{$newCertName}'");
                 }
@@ -356,6 +390,7 @@ class PaloAltoService
         foreach ($missingProfiles as $pName) {
             if (empty($pName)) continue;
 
+            $location = 'shared';
             // Try SHARED first
             $xpath = "/config/shared/ssl-tls-service-profile/entry[@name='{$pName}']/certificate";
             $url = "https://{$host}/api/?type=config&action=set&xpath=" . urlencode($xpath) . "&element=" . urlencode("<certificate>{$newCertName}</certificate>");
@@ -365,6 +400,7 @@ class PaloAltoService
             // If Shared fails with "Object not present" (code 7), try VSYS1
             $xml = simplexml_load_string($response->body());
             if ($xml && (string)$xml['code'] === '7') {
+                 $location = 'vsys1';
                  Log::info("Profile {$pName} not found in Shared. Trying VSYS1...");
                  $vsysPath = "/config/devices/entry[@name='localhost.localdomain']/vsys/entry[@name='vsys1']/ssl-tls-service-profile/entry[@name='{$pName}']/certificate";
                  $vsysUrl = "https://{$host}/api/?type=config&action=set&xpath=" . urlencode($vsysPath) . "&element=" . urlencode("<certificate>{$newCertName}</certificate>");
@@ -383,6 +419,12 @@ class PaloAltoService
                     $errors[] = $msg;
                 } else {
                     Log::info("Successfully updated Palo Alto Profile {$pName} to use {$newCertName}");
+                    $updated[] = [
+                        'name' => $pName,
+                        'location' => $location,
+                        'previous_cert' => null,
+                        'new_cert' => $newCertName,
+                    ];
                 }
             }
         }
@@ -390,12 +432,14 @@ class PaloAltoService
         if (!empty($errors)) {
             throw new Exception("Failed to update profiles: " . implode(', ', $errors));
         }
+
+        return $updated;
     }
 
     /**
      * Update Decryption Rules to use the new certificate.
      */
-    protected function updateDecryptionRules(Automation $automation, string $newCertName, string $domainName)
+    protected function updateDecryptionRules(Automation $automation, string $newCertName, string $domainName): array
     {
         $host = $automation->hostname;
         $key = $automation->getDecryptedPassword();
@@ -423,10 +467,11 @@ class PaloAltoService
         }
 
         if (!isset($xml->result->rules->entry)) {
-            return;
+            return [];
         }
 
         $errors = [];
+        $updated = [];
 
         foreach ($xml->result->rules->entry as $rule) {
             $ruleName = (string)$rule['name'];
@@ -461,7 +506,17 @@ class PaloAltoService
                         Log::info("Updating Palo Alto Forward Proxy Rule '{$ruleName}' to use '{$newCertName}' (was '{$currentCert}')");
                         $setPath = "{$xpath}/entry[@name='{$ruleName}']/type/ssl-forward-proxy/certificate";
                         $setUrl = "https://{$host}/api/?type=config&action=set&xpath=" . urlencode($setPath) . "&element=" . urlencode("<certificate>{$newCertName}</certificate>");
+                        $prevErrorCount = count($errors);
                         $this->executeSet($setUrl, $key, $ruleName, $errors);
+                        if (count($errors) === $prevErrorCount) {
+                            $updated[] = [
+                                'name' => $ruleName,
+                                'type' => 'ssl-forward-proxy',
+                                'action' => 'replaced',
+                                'previous_cert' => $currentCert,
+                                'new_cert' => $newCertName,
+                            ];
+                        }
                     }
                 } else {
                     // Inbound Inspection: Add the NEW certificate to the list if not already there
@@ -470,7 +525,16 @@ class PaloAltoService
                         // We set on the parent 'certificates' element to add a new 'member'
                         $setPath = "{$xpath}/entry[@name='{$ruleName}']/type/ssl-inbound-inspection/certificates";
                         $setUrl = "https://{$host}/api/?type=config&action=set&xpath=" . urlencode($setPath) . "&element=" . urlencode("<member>{$newCertName}</member>");
+                        $prevErrorCount = count($errors);
                         $this->executeSet($setUrl, $key, $ruleName, $errors);
+                        if (count($errors) === $prevErrorCount) {
+                            $updated[] = [
+                                'name' => $ruleName,
+                                'type' => 'ssl-inbound-inspection',
+                                'action' => 'added',
+                                'cert' => $newCertName,
+                            ];
+                        }
                     }
 
                     // Lazy removal: Only remove old members from the rule if they are actually expired.
@@ -482,7 +546,16 @@ class PaloAltoService
                                 Log::info("Removing EXPIRED old certificate '{$member}' from Palo Alto Inbound Inspection Rule '{$ruleName}'");
                                 $delPath = "{$xpath}/entry[@name='{$ruleName}']/type/ssl-inbound-inspection/certificates/member[text()='{$member}']";
                                 $delUrl = "https://{$host}/api/?type=config&action=delete&xpath=" . urlencode($delPath);
+                                $prevErrorCount = count($errors);
                                 $this->executeSet($delUrl, $key, $ruleName, $errors);
+                                if (count($errors) === $prevErrorCount) {
+                                    $updated[] = [
+                                        'name' => $ruleName,
+                                        'type' => 'ssl-inbound-inspection',
+                                        'action' => 'removed_expired',
+                                        'cert' => $member,
+                                    ];
+                                }
                             } else {
                                 Log::info("Retaining valid old certificate '{$member}' in Palo Alto Inbound Inspection Rule '{$ruleName}' for graceful overlap.");
                             }
@@ -495,6 +568,8 @@ class PaloAltoService
         if (!empty($errors)) {
             throw new Exception("Certificate imported, but failed to update some rules: " . implode('; ', $errors));
         }
+
+        return $updated;
     }
 
     /**

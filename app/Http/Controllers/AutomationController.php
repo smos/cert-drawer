@@ -296,24 +296,27 @@ class AutomationController extends Controller
         }
 
         try {
+            $result = null;
             if ($automation->type === 'kemp') {
-                app(\App\Services\KempService::class)->deploy($automation, $latestCert);
+                $result = app(\App\Services\KempService::class)->deploy($automation, $latestCert);
             } elseif ($automation->type === 'fortigate') {
-                app(\App\Services\FortigateService::class)->deploy($automation, $latestCert);
+                $result = app(\App\Services\FortigateService::class)->deploy($automation, $latestCert);
             } elseif ($automation->type === 'paloalto') {
-                app(\App\Services\PaloAltoService::class)->deploy($automation, $latestCert);
+                $result = app(\App\Services\PaloAltoService::class)->deploy($automation, $latestCert);
             }
 
-            $warnings = session('automation_warnings', []);
+            $warnings = is_array($result) ? ($result['warnings'] ?? []) : [];
             $message = 'Manual deployment successful';
             if (!empty($warnings)) {
                 $message .= ' (with warnings: ' . implode('; ', $warnings) . ')';
             }
 
+            $details = is_array($result) ? $result : null;
+
             $automation->logs()->create([
                 'status' => 'success',
                 'message' => $message,
-                'details' => !empty($warnings) ? ['warnings' => $warnings] : null
+                'details' => $details
             ]);
 
             AuditLog::log('automation_run', "Manually triggered {$automation->type} deployment for: {$automation->domain->name}", [
@@ -321,7 +324,8 @@ class AutomationController extends Controller
                 'certificate_id' => $latestCert->id,
                 'hostname' => $automation->hostname,
                 'status' => 'success',
-                'warnings' => $warnings
+                'warnings' => $warnings,
+                'details' => $details
             ]);
 
             return back()->with('success', 'Deployment successful.');
