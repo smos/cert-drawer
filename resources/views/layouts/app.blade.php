@@ -206,6 +206,9 @@
             @if(Auth::user()->hasAccessTo('automations'))
                 <a href="{{ route('automations.index') }}">Automations</a>
             @endif
+            @if(Auth::user()->hasAccessTo('api_tokens'))
+                <a href="{{ route('api-tokens.index') }}">API Tokens</a>
+            @endif
             @if(Auth::user()->hasAccessTo('audit'))
                 <a href="{{ route('audit.index') }}">Audit Logs</a>
             @endif

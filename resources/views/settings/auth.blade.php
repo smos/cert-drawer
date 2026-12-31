@@ -124,6 +124,7 @@
             'auth' => ['label' => 'Authentication Settings Access', 'color' => '#8e44ad'],
             'settings' => ['label' => 'General Settings Access', 'color' => '#27ae60'],
             'automations' => ['label' => 'Automations Access', 'color' => '#2980b9'],
+            'api_tokens' => ['label' => 'API Tokens Access', 'color' => '#16a085'],
             'audit' => ['label' => 'Audit Logs Access', 'color' => '#7f8c8d'],
             'dns' => ['label' => 'DNS Health Access', 'color' => '#d35400'],
             'cert_health' => ['label' => 'Cert Health Access', 'color' => '#c0392b'],

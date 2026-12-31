@@ -105,4 +105,14 @@ Route::middleware('auth')->group(function () {
         });
         Route::delete('/automations/{automation}', [\App\Http\Controllers\AutomationController::class, 'destroy'])->name('automations.destroy');
     });
+
+    Route::middleware('admin:api_tokens')->group(function () {
+        Route::get('/api-tokens', [\App\Http\Controllers\ApiTokenController::class, 'index'])->name('api-tokens.index');
+        Route::get('/api-tokens/download-script', [\App\Http\Controllers\ApiTokenController::class, 'downloadScript'])->name('api-tokens.download-script');
+        Route::post('/api-tokens', [\App\Http\Controllers\ApiTokenController::class, 'store'])->name('api-tokens.store');
+        Route::put('/api-tokens/{apiToken}', [\App\Http\Controllers\ApiTokenController::class, 'update'])->name('api-tokens.update');
+        Route::post('/api-tokens/{apiToken}/rotate', [\App\Http\Controllers\ApiTokenController::class, 'rotate'])->name('api-tokens.rotate');
+        Route::post('/api-tokens/{apiToken}/toggle', [\App\Http\Controllers\ApiTokenController::class, 'toggle'])->name('api-tokens.toggle');
+        Route::delete('/api-tokens/{apiToken}', [\App\Http\Controllers\ApiTokenController::class, 'destroy'])->name('api-tokens.destroy');
+    });
 });

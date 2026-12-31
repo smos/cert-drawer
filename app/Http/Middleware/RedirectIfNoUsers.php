@@ -14,9 +14,10 @@ class RedirectIfNoUsers
      */
     public function handle(Request $request, Closure $next): Response
     {
-        // Skip for console, setup routes, or if the user table doesn't exist yet
+        // Skip for console, setup routes, API routes, or if the user table doesn't exist yet
         if (app()->runningInConsole() || 
             $request->is('setup*') || 
+            $request->is('api/*') ||
             $request->is('_debugbar*') || 
             $request->is('up')) {
             return $next($request);

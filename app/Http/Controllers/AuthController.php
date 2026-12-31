@@ -30,7 +30,7 @@ class AuthController extends Controller
         $adminGroups = $request->input('admin_groups', []);
         Setting::updateOrCreate(['key' => 'admin_groups'], ['value' => json_encode($adminGroups)]);
 
-        $granularAreas = ['auth', 'settings', 'automations', 'audit', 'dns', 'cert_health', 'entra'];
+        $granularAreas = ['auth', 'settings', 'automations', 'api_tokens', 'audit', 'dns', 'cert_health', 'entra'];
         foreach ($granularAreas as $area) {
             $key = "access_groups_{$area}";
             $groups = $request->input($key, []);

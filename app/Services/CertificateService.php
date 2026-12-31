@@ -335,33 +335,239 @@ subjectAltName = @alt_names
 
     public function generateLegacyPfx(string $cert, string $privateKey, string $password, array $chain = [])
     {
+        return $this->exportCompatiblePfx($cert, $privateKey, $password, $chain);
+    }
+
+    /**
+     * Export a PKCS#12 (.pfx) bundle compatible with both legacy Windows Server
+     * (2012 R2 / 2016) and modern Windows Server (2022 / 2025).
+     *
+     * Uses PBE-SHA1-3DES for both key and cert bags plus SHA-1 MAC, which works
+     * under OpenSSL 3's default provider (no -legacy RC2 fallback required).
+     * Passphrase is supplied via a 0600 temp file to avoid exposing it in /proc.
+     */
+    public function exportCompatiblePfx(string $cert, string $privateKey, string $password, array $chain = []): string
+    {
         $cert = $this->ensurePem($cert);
-        $chain = array_map([$this, 'ensurePem'], $chain);
-        $tmpCert = tempnam(sys_get_temp_dir(), 'cert_');
-        $tmpKey = tempnam(sys_get_temp_dir(), 'key_');
-        $tmpPfx = tempnam(sys_get_temp_dir(), 'pfx_');
-        
-        file_put_contents($tmpCert, $cert . "\n" . implode("\n", $chain));
-        file_put_contents($tmpKey, $privateKey);
-        
-        // -macalg sha1 -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES
-        $cmd = "openssl pkcs12 -export -out " . escapeshellarg($tmpPfx) . " -inkey " . escapeshellarg($tmpKey) . " -in " . escapeshellarg($tmpCert) . " -passout pass:" . escapeshellarg($password) . " -macalg sha1 -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES 2>&1";
-        
-        $output = shell_exec($cmd);
-        
-        if (file_exists($tmpPfx) && filesize($tmpPfx) > 0) {
-            $pfxData = file_get_contents($tmpPfx);
-            unlink($tmpCert);
-            unlink($tmpKey);
-            unlink($tmpPfx);
-            return $pfxData;
+        $chain = array_values(array_filter(array_map(function ($pem) {
+            return is_string($pem) && trim($pem) !== '' ? $this->ensurePem($pem) : null;
+        }, $chain)));
+
+        $tmpDir = sys_get_temp_dir();
+        $tmpCert = tempnam($tmpDir, 'pfx_leaf_');
+        $tmpKey = tempnam($tmpDir, 'pfx_key_');
+        $tmpPfx = tempnam($tmpDir, 'pfx_out_');
+        $tmpPass = tempnam($tmpDir, 'pfx_pw_');
+        $tmpChain = null;
+
+        try {
+            @chmod($tmpCert, 0600);
+            @chmod($tmpKey, 0600);
+            @chmod($tmpPfx, 0600);
+            @chmod($tmpPass, 0600);
+
+            file_put_contents($tmpCert, $cert);
+            file_put_contents($tmpKey, $privateKey);
+            file_put_contents($tmpPass, $password);
+
+            $cmd = 'openssl pkcs12 -export'
+                . ' -out ' . escapeshellarg($tmpPfx)
+                . ' -inkey ' . escapeshellarg($tmpKey)
+                . ' -in ' . escapeshellarg($tmpCert);
+
+            if (!empty($chain)) {
+                $tmpChain = tempnam($tmpDir, 'pfx_chain_');
+                @chmod($tmpChain, 0600);
+                file_put_contents($tmpChain, implode("\n", $chain) . "\n");
+                $cmd .= ' -certfile ' . escapeshellarg($tmpChain);
+            }
+
+            $cmd .= ' -passout file:' . escapeshellarg($tmpPass)
+                . ' -macalg sha1 -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES 2>&1';
+
+            $output = shell_exec($cmd);
+
+            if (file_exists($tmpPfx) && filesize($tmpPfx) > 0) {
+                $pfxData = file_get_contents($tmpPfx);
+                if ($pfxData !== false && $pfxData !== '') {
+                    return $pfxData;
+                }
+            }
+
+            throw new Exception('Failed to generate compatible PFX: ' . trim((string) $output));
+        } finally {
+            foreach ([$tmpPass, $tmpKey] as $sensitiveFile) {
+                if ($sensitiveFile && file_exists($sensitiveFile)) {
+                    $size = @filesize($sensitiveFile);
+                    if ($size > 0) {
+                        @file_put_contents($sensitiveFile, str_repeat("\0", $size));
+                    }
+                    @unlink($sensitiveFile);
+                }
+            }
+            foreach ([$tmpCert, $tmpChain, $tmpPfx] as $file) {
+                if ($file && file_exists($file)) {
+                    @unlink($file);
+                }
+            }
         }
-        
-        unlink($tmpCert);
-        unlink($tmpKey);
-        if (file_exists($tmpPfx)) unlink($tmpPfx);
-        
-        throw new Exception("Failed to generate Legacy PFX: " . $output);
+    }
+
+    /**
+     * Extract canonical RFC 4514 Subject and Issuer DNs using OpenSSL.
+     *
+     * @return array{subject: string, issuer: string}
+     */
+    public function extractRfc4514Dns(string $certPem): array
+    {
+        $certPem = $this->ensurePem($certPem);
+        $tmpCert = tempnam(sys_get_temp_dir(), 'dn_cert_');
+
+        try {
+            @chmod($tmpCert, 0600);
+            file_put_contents($tmpCert, $certPem);
+            $cmd = 'openssl x509 -in ' . escapeshellarg($tmpCert) . ' -noout -subject -issuer -nameopt RFC2253,sep_comma_plus_space 2>&1';
+            $output = (string) shell_exec($cmd);
+
+            $subject = '';
+            $issuer = '';
+            foreach (preg_split('/\r?\n/', trim($output)) as $line) {
+                if (str_starts_with($line, 'subject=')) {
+                    $subject = trim(substr($line, strlen('subject=')));
+                } elseif (str_starts_with($line, 'issuer=')) {
+                    $issuer = trim(substr($line, strlen('issuer=')));
+                }
+            }
+
+            if ($subject === '' || $issuer === '') {
+                $info = $this->getCertInfo($certPem);
+                if ($subject === '' && isset($info['subject'])) {
+                    $subject = $this->formatDnArrayReverse($info['subject']);
+                }
+                if ($issuer === '' && isset($info['issuer'])) {
+                    $issuer = $this->formatDnArrayReverse($info['issuer']);
+                }
+            }
+
+            return ['subject' => $subject, 'issuer' => $issuer];
+        } finally {
+            if ($tmpCert && file_exists($tmpCert)) {
+                @unlink($tmpCert);
+            }
+        }
+    }
+
+    protected function formatDnArrayReverse(array $dn): string
+    {
+        $parts = [];
+        foreach (array_reverse($dn, true) as $key => $val) {
+            if (is_array($val)) {
+                foreach (array_reverse($val) as $sub) {
+                    $parts[] = "{$key}={$sub}";
+                }
+            } else {
+                $parts[] = "{$key}={$val}";
+            }
+        }
+
+        return implode(', ', $parts);
+    }
+
+    /**
+     * Build API metadata envelope for a certificate (without private key material).
+     *
+     * @param  array<int, string>  $intermediateChain
+     * @return array{metadata: array<string, mixed>, etag: string}
+     */
+    public function extractCertificateMetadata(Certificate $cert, array $intermediateChain = []): array
+    {
+        $certPem = $this->ensurePem((string) $cert->certificate);
+        $info = $this->getCertInfo($certPem);
+        if (!$info) {
+            throw new Exception('Unable to parse certificate PEM.');
+        }
+
+        $sha1Raw = $cert->thumbprint_sha1 ?: $this->extractThumbprint($certPem, 'sha1');
+        $sha256Raw = $cert->thumbprint_sha256 ?: $this->extractThumbprint($certPem, 'sha256');
+        $thumbprint = strtoupper(str_replace(':', '', (string) $sha1Raw));
+        $thumbprintSha256 = strtolower(str_replace(':', '', (string) $sha256Raw));
+
+        $serialHex = '';
+        if (!empty($info['serialNumberHex'])) {
+            $serialHex = strtoupper(str_replace(':', '', (string) $info['serialNumberHex']));
+        } elseif (!empty($cert->serial_number)) {
+            $serialHex = strtoupper(str_replace(':', '', (string) $cert->serial_number));
+        }
+
+        $dns = $this->extractRfc4514Dns($certPem);
+
+        // Extract DNS SANs specifically
+        $sans = [];
+        if (!empty($info['extensions']['subjectAltName'])) {
+            $parts = explode(',', $info['extensions']['subjectAltName']);
+            foreach ($parts as $part) {
+                $trimmed = trim($part);
+                if (stripos($trimmed, 'DNS:') === 0) {
+                    $sans[] = trim(substr($trimmed, 4));
+                }
+            }
+        }
+        $sans = array_values(array_unique($sans));
+
+        $notBefore = isset($info['validFrom_time_t'])
+            ? \Carbon\Carbon::createFromTimestampUTC((int) $info['validFrom_time_t'])->toIso8601String()
+            : null;
+        $notAfter = isset($info['validTo_time_t'])
+            ? \Carbon\Carbon::createFromTimestampUTC((int) $info['validTo_time_t'])->toIso8601String()
+            : null;
+
+        $keyAlgorithm = 'Unknown';
+        $keySize = null;
+        $pubKey = @openssl_pkey_get_public($certPem);
+        if ($pubKey) {
+            $details = openssl_pkey_get_details($pubKey);
+            if (is_array($details)) {
+                $keySize = $details['bits'] ?? null;
+                $type = $details['type'] ?? null;
+                $keyAlgorithm = match ($type) {
+                    OPENSSL_KEYTYPE_RSA => 'RSA',
+                    OPENSSL_KEYTYPE_EC => 'EC',
+                    OPENSSL_KEYTYPE_DSA => 'DSA',
+                    OPENSSL_KEYTYPE_DH => 'DH',
+                    default => 'Unknown',
+                };
+            }
+        }
+
+        $versionTime = $cert->updated_at ?? $cert->created_at ?? now();
+        $version = $versionTime->copy()->utc()->toIso8601String();
+
+        // Include intermediate chain thumbprints in ETag so chain fixes invalidate polling caches
+        $chainHashes = [];
+        foreach ($intermediateChain as $chainPem) {
+            $fp = $this->extractThumbprint($chainPem, 'sha256');
+            if ($fp) {
+                $chainHashes[] = strtolower(str_replace(':', '', $fp));
+            }
+        }
+        $etag = '"' . hash('sha256', $thumbprintSha256 . '|' . implode(',', $chainHashes)) . '"';
+
+        return [
+            'metadata' => [
+                'domain' => $cert->domain->name,
+                'version' => $version,
+                'thumbprint' => $thumbprint,
+                'serial_number' => $serialHex,
+                'subject' => $dns['subject'],
+                'issuer' => $dns['issuer'],
+                'sans' => $sans,
+                'not_before' => $notBefore,
+                'not_after' => $notAfter,
+                'key_algorithm' => $keyAlgorithm,
+                'key_size' => $keySize,
+            ],
+            'etag' => $etag,
+        ];
     }
 
     public function parsePfx(string $pfxData, string $password)
@@ -712,10 +918,16 @@ subjectAltName = @alt_names
 
             $chain[] = $issuer->certificate;
 
-            // Stop if it's a self-signed root
+            // Stop if it's a self-signed root (AKI/SKI match, or DN equality fallback)
             $akid = $this->extractAuthorityKeyIdentifier($issuer->certificate);
             $skid = $this->extractSubjectKeyIdentifier($issuer->certificate);
-            if ($akid && $skid && $akid === $skid) {
+            $isSelfSigned = ($akid && $skid && $akid === $skid);
+            if (!$isSelfSigned && (!$akid || !$skid)) {
+                $subDn = $this->extractFullSubjectDn($issuer->certificate);
+                $issDn = $this->extractFullIssuerDn($issuer->certificate);
+                $isSelfSigned = ($subDn && $issDn && $subDn === $issDn);
+            }
+            if ($isSelfSigned) {
                 if (!$includeRoot) array_pop($chain);
                 break;
             }

@@ -35,8 +35,8 @@ class AuthenticationCoverageTest extends TestCase
             $uri = $route->uri();
             $middleware = $route->gatherMiddleware();
 
-            // If it has 'auth' middleware, it's protected
-            if (in_array('auth', $middleware, true)) {
+            // If it has 'auth' or 'api.token' middleware, it's protected
+            if (in_array('auth', $middleware, true) || in_array('api.token', $middleware, true)) {
                 continue;
             }
 
@@ -93,6 +93,12 @@ class AuthenticationCoverageTest extends TestCase
         $response->assertStatus(401);
 
         $response = $this->postJson('/settings/test-webhook');
+        $response->assertStatus(401);
+
+        $response = $this->getJson('/api/v1/certs/example.com/metadata');
+        $response->assertStatus(401);
+
+        $response = $this->getJson('/api/v1/certs/example.com/bundle?format=pfx');
         $response->assertStatus(401);
     }
 
